@@ -72,20 +72,28 @@ count / pages / truncated`（`truncated=True` 表示翻页达上限、清单可�
 
 ### check_injection_element
 
-检查耦合注入元件（`Harmonic_continuous_injection_V_coupled`）是否已存在于当前
-账号的云端个人元件库（**只读探查**）。阶段 1 提交仿真时平台按
-`model/<username>/<key>` 解析该元件定义，缺失会提交失败——正式运行前必须确认。
+只读检查当前账号个人库中的 `FFT0904`、`calculateY` 和主元件
+`Harmonic_continuous_injection_V_coupled`，即使主元件已存在也会检查两个依赖。
 无参。
 
-返回：`{'exists', 'rid', 'error'}`；异常时 `exists=False` 且 `error` 带原因。
+返回：`{'exists', 'rid', 'error'}`；`rid` 为主元件 RID，只有三个元件均可读取
+时 `exists=True`；否则 `error` 列出无法读取的元件 RID 及原因。
 
 ### upload_injection_element
 
-把随包分发的元件定义上传到当前账号个人库并回读验证。平台 save 为 upsert 语义
-（存在则覆盖），**只应在 check 确认缺失后调用**，避免覆盖云端已有版本；写入
-操作者自己的命名空间。无参。
+按 `FFT0904 → calculateY → Harmonic_continuous_injection_V_coupled` 顺序补齐
+当前账号个人库。三个 JSON 均随 wheel 分发；先加载全部模板，再逐个检查云端：
+已有元件直接复用，缺失时通过 SDK `Model.create` 创建并回读验证，不调用会覆盖
+已有元件的 `save`；依赖创建或回读失败立即停止，错误中包含失败的元件 RID。
 
-返回：`{'ok', 'rid', 'name', 'error'}`；包内定义文件缺失时 `ok=False`。
+三个模板统一在内存中绑定 `set_config` 配置的用户名（显式 `username` 或
+`CLOUDPSS_USERNAME`），覆盖 RID、作者、内部元件引用与个人库订阅；包内模板
+已移除原账号的导出审计记录与个人分类订阅。同时将每个旧 `revision.hash` 置为
+`None`，让 `createModelRevision` 使用 `parent=null` 创建独立版本。
+包内文件保持只读。无参。
+
+返回：`{'ok', 'rid', 'name', 'error'}`；`rid/name` 对应主元件；包数据缺失、
+创建或回读失败时 `ok=False`。
 
 ## 2. 场景清单
 

@@ -49,6 +49,15 @@ QC_F_MAX_EXPECT = 2000.0
 def get_bands():
     return BANDS_DFIG if TURBINE_TYPE == 'DFIG' else BANDS_FULL_POWER
 
+def turbine_name():
+    return '双馈变速风电机组' if TURBINE_TYPE == 'DFIG' else '全功率变频风电机组'
+
+def rmin_basis_text():
+    """报告中安全裕度判据的配置化说明。"""
+    if USE_BAND_RMIN:
+        return f'NB/T 10651-2021 表 3（{turbine_name()}）分频段 R_min'
+    return f'项目配置的全频段统一 R_min={fmt(NYQUIST_R_MIN, 2)}'
+
 def r_min_list():
     return [(PLOT_FREQ_MIN, PLOT_FREQ_MAX, NYQUIST_R_MIN)]
 
@@ -220,7 +229,7 @@ def verdict_note(ev):
         return ('违反要求 ①：T_m 轨迹包围 (−1, j0)（绕数非 0），不满足奈奎斯特稳定判据，'
                 '系统存在振荡失稳风险。此时即使距离裕度达标也不能判为稳定。')
     if ev.get('has_risk', False):
-        return ('违反要求 ②：至少一个频段的最小 |T_m+1| 小于表 3 规定的 R_min，'
+        return (f'违反要求 ②：至少一个频段的最小 |T_m+1| 小于{rmin_basis_text()}，'
                 '安全裕度不足，存在谐振/振荡风险。')
     if not ev.get('n_checked', False):
         return ('仅验证了要求 ②（安全裕度）：各频段最小 |T_m+1| 均不小于 R_min。'
@@ -239,7 +248,7 @@ def evaluate_stability(F, Tm):
       「风电场阻抗 Z_wf 与电网阻抗 Z_g 需要满足奈奎斯特稳定判据，并留有安全裕度 R_min」
     这是两个**并列**要求，必须同时满足：
       ① 满足奈奎斯特稳定判据 —— T_m 轨迹不包围 (−1, j0)，即绕数 N = 0
-      ② 留有安全裕度 R_min   —— min |T_m+1| ≥ R_min（分频段，表 3）
+      ② 留有安全裕度 R_min   —— min |T_m+1| ≥ R_min（按当前配置的统一阈值或表 3 分频段阈值）
     二者不可互相替代：
       · 距离远不代表不包围（以 (−1,j0) 为心、半径 10 的大圆距离 10 却 N=1）
       · 因此绕数可靠时必须单独判 ①，绕数不可靠时 ① 无法验证（n_checked=False）

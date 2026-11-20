@@ -95,14 +95,14 @@ def _validate_probe(toolbox: CoupledSweepToolbox, scenarios: list) -> None:
 
     elem = toolbox.check_injection_element()
     if elem['exists']:
-        print(f"[元件] 云端个人库已存在：{elem['rid']}")
+        print(f"[元件] 主元件及 FFT0904、calculateY 已齐全：{elem['rid']}")
     else:
-        print(f"[元件] 云端个人库缺少 {elem['rid']}，上传随包定义（仅补缺，不覆盖已有）……")
+        print(f"[元件] 主元件或依赖未齐全，按依赖顺序补传随包定义（仅补缺，不覆盖已有）……")
         up = toolbox.upload_injection_element()
         if not up['ok']:
             raise SystemExit(f"[元件] 上传失败：{up['error']}"
                              f"（探查错误信息：{elem['error']}）")
-        print(f"[元件] 已上传并回读验证：{up['rid']}（{up['name']}）")
+        print(f"[元件] 主元件及依赖已补齐并回读验证：{up['rid']}（{up['name']}）")
 
 
 def _wait_pipeline(toolbox: CoupledSweepToolbox, poll_seconds: float = 15.0) -> dict:

@@ -56,6 +56,9 @@ ALLOWED_ENVIRONMENT_VARIABLES = {
     "CLOUDPSS_TOKEN",
     "CLOUDPSS_API_URL",
     "CLOUDPSS_USERNAME",
+    # 部署环境预注入的连接变量（令牌 / 平台地址），与上面四个同属连接信息。
+    "CLOUDPSS_LOGIN_TOKEN",
+    "CLOUDPSS_LOGIN_URL",
 }
 # ============================ 填参区结束 ============================
 
@@ -95,7 +98,7 @@ def validate(path: Path) -> list[str]:
         errors.append("缺少关键工具箱调用: " + "、".join(sorted(missing)))
 
     if re.search(
-        r"(?:SIMSTUDIO_TOKEN|CLOUDPSS_TOKEN)\s*=\s*['\"][^'\"]{20,}['\"]",
+        r"(?:SIMSTUDIO_TOKEN|CLOUDPSS_TOKEN|CLOUDPSS_LOGIN_TOKEN)\s*=\s*['\"][^'\"]{20,}['\"]",
         source,
     ):
         errors.append("可能存在硬编码的 CloudPSS 令牌")

@@ -1,6 +1,6 @@
 interface:
-  display_name: "N-1暂态稳定分析"
-  short_description: "执行 CloudPSS 电力系统 N-1 暂态稳定性评估（单次或批量）"
-  default_prompt: "使用 $n-1-transient-stability 对指定 CloudPSS 电力系统模型执行 N-1 暂态稳定性分析（单次，或随机/指定元件清单/全元件扫描的批量）并解释结果。"
+  display_name: "N-1 静态与暂态稳定性分析"
+  short_description: "执行单次或批量 CloudPSS N-1 分析，检查潮流、母线电压、同步机频率与机间功角"
+  default_prompt: "使用 $n-1-transient-stability 对指定 CloudPSS 模型执行单次或批量 N-1 分析，先探查电源类型和量测接口，默认分析母线电压，按同步机 RID 登记可用的转子电角度和标幺转速，检查机间功角和频率。最终说明故障前后静态结论、实际暂态分析范围、跳过原因和结果路径。"
 policy:
   allow_implicit_invocation: true
