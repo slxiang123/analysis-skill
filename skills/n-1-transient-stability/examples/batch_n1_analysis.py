@@ -14,8 +14,8 @@ keys 模式下每个元件需要不同故障类型/时间等特殊要求时，�
 build_scenarios 传入逐项覆盖字典（形如 {"trans_key": ..., "cut_time":
 ...}）构建迭代项，再交给 run_batch 执行；本示例 CLI 只接收平面
 key 列表，--cut-time 可为全批次设置一个或两个切除时刻；main() 还支持逐项覆盖字典。
-批次汇总的 overall_pass 汇总实际执行的暂态判据；静态结论见各场景
-analysis_result.json 中的 static_analysis 摘要及 data/flow_result.h5 明细。
+批次 CSV 的 overall_pass 汇总实际执行的暂态判据，pre_fault_* 和 post_fault_*
+分别记录两阶段静态结果。各场景的 data/flow_result.h5 保存潮流明细。
 """
 
 from __future__ import annotations
@@ -275,8 +275,7 @@ def run_scenario(
             POWER_FLOW_JOB_NAME, CONFIG_NAME, scenario="post_contingency",
             outages=[fault_params["transKey"]],
         )
-        post_fault_snapshot["baseline_bus_tables"] = pre_fault_snapshot["bus_tables"]
-        post_fault_static = toolbox.analyze_snapshot(post_fault_snapshot)
+        post_fault_static = toolbox.analyze_snapshot(post_fault_snapshot, baseline_snapshot=pre_fault_snapshot)
     else:
         post_fault_static = {
             "status": "needs_review", "executed_checks_pass": None,

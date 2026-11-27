@@ -262,8 +262,7 @@ def run_scenario(
             POWER_FLOW_JOB_NAME, CONFIG_NAME, scenario="post_contingency",
             outages=[fault_params["transKey"]],
         )
-        post_fault_snapshot["baseline_bus_tables"] = pre_fault_snapshot["bus_tables"]
-        post_fault_static = toolbox.analyze_snapshot(post_fault_snapshot)
+        post_fault_static = toolbox.analyze_snapshot(post_fault_snapshot, baseline_snapshot=pre_fault_snapshot)
     else:
         post_fault_static = {
             "status": "needs_review", "executed_checks_pass": None,

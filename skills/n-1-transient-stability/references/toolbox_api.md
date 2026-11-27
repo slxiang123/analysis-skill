@@ -95,7 +95,7 @@
 | dim | int | 必填 | 通道维度，单值通常为 1 |
 | channel_name | str | None | 通道显示名 |
 
-返回：tuple[str, str]，为通道元件 id 和 label。相同 pin_name 会复用已有通道。
+返回通道元件 ID 和 label。相同 `pin_name` 复用通道，显式传入 `channel_name` 时更新通道名称与 label。
 
 前置条件：create_sa_canvas 已初始化输出画布。
 
@@ -128,7 +128,7 @@
 | 参数 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | job_name | str | 必填 | 已创建的 EMTP/EMTPS 方案 |
-| channels | dict | 必填 | 必须恰好包含 5 个键：图名、频率、图类型、图宽、通道 id 列表 |
+| channels | dict | 必填 | 按方案格式传入字符串键 `"0"` 至 `"4"`，依次对应图名、频率、图类型、图宽和通道 ID 列表 |
 
 返回：int，本组配置在 output_channels 中的零基索引。
 
@@ -140,23 +140,26 @@
 
 根据元件定义 RID 和参数中的量测输出键添加量测，支持平台元件及用户自定义元件。
 
+添加量测前检查元件的 `props.enabled`，即使通过 `comp_list` 显式选择也会跳过禁用元件。缺少该字段时视为启用。启用状态表达式按 `config_name` 指定的参数方案求值，省略时使用模型当前方案。状态无法求值或结果不是布尔值时抛出 `ValueError`。
+
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
 | job_name | 必填 | 已存在且唯一的暂态计算方案 |
 | comp_rid | 必填 | 待量测元件的完整定义 RID |
 | measured_key | 必填 | 元件 args 中实际支持的量测输出接口键 |
-| conditions / comp_list | None | 参数筛选条件或实例标识、显示名称清单；非 `label` 的 `Min`/`Max`/`Set` 先按 `config_name` 方案取得实际值，`Min`/`Max` 按数值比较，`Set` 按实际值与候选常量匹配 |
+| conditions | None | 参数筛选条件，可传字典或字典列表 |
+| comp_list | None | 实例 key 或 label 列表，省略时筛选该 RID 下全部实例 |
 | dim | 1 | 输出维度，须为正整数且与接口一致；三相向量通常为 3 |
 | curve_name | None | 量测通道名称前缀，默认 N1M |
 | plot_name | None | 默认使用 measured_key |
 | freq | 200 | 正有限采样频率，单位赫兹 |
-| config_name | None | 元件筛选表达式使用的参数方案 |
+| config_name | None | 元件启用状态与筛选条件表达式使用的参数方案 |
 
-返回整组登记表，包含 job_name、comp_rid、measured_key、dim、screenedComps、output_index 和 channels。每条通道包含 component_key、signal 和各维度的 trace_names。无匹配元件时 channels 和 screenedComps 为空，output_index 为 None。重复添加同组量测复用输出。添加失败时恢复原模型和通道配置。
+登记表包含 `job_name`、`comp_rid`、`measured_key`、`dim`、`screenedComps`、`output_index` 和 `channels`。每条通道含 `component_key`、`signal` 和各维度的 `trace_names`。无匹配元件时两个清单为空，`output_index=None`。成功登记后清除旧 `emt_runner`，相同输出配置可复用。添加失败时恢复原模型和通道配置。
 
 参数筛选按元件参数的实际值匹配，同一条条件中的 `Min`/`Max`/`Set` 使用同一次求值结果。例如 `Un={"source":"$base"}` 且指定方案的 `base=220` 时，`{"arg":"Un","Min":215,"Set":[220]}` 匹配，`Set=["$base"]` 不匹配。`Set` 支持数字、文本和布尔实际值，候选项作为常量，不进行表达式求值。仅有 `Set` 时，参数表达式使用 `{"source": ...}` 字典，普通文本保留为文本，普通数字字符串转为数值；有 `Min`/`Max` 时继续支持裸字符串表达式。`label` 使用文本集合匹配和 `float` 数值比较语义。缺失或空参数、非有限数值按不匹配处理；表达式未定义引用、循环引用或语法错误抛出 `ValueError`，包含元件标识、参数名和原始值。求值不回写元件参数。
 
-仿真前分别调用此方法配置量测，保留返回值。例如 `bus = toolbox.add_component_output_measures(job, "model/user/MyBus", "Vrms")`。仿真完成后调用 `toolbox.analyze_bus_voltage(bus, rated_voltage_key="Un", config_name=config_name)`。向量按实际接口传入 dim，各分量原始曲线可在 HDF5 的 outputs 中读取。
+仿真前配置量测并保留登记表，例如 `bus = toolbox.add_component_output_measures(job, "model/user/MyBus", "Vrms", config_name=config_name)`。仿真后调用 `toolbox.analyze_bus_voltage(bus, rated_voltage_key="Un", config_name=config_name)`。向量按接口传入 `dim`，原始分量归档到 HDF5 的 `outputs`。
 
 ## 5. 故障与运行
 
@@ -172,7 +175,9 @@
 |---|---|---|---|
 | seed | int 或 None | None | 随机种子；指定后使用独立随机源，不影响全局随机状态 |
 
-从已初始化的 acline_keys 和 trans_keys 中随机选择候选；side 在 0/1 中随机，fault_start_time 固定 3.0，cut_time 为故障后 0.08~0.2 秒，fault_type 固定 7。
+从已初始化的 `acline_keys` 和 `trans_keys` 中随机选择候选。`side` 随机取 0 或 1，`fault_start_time=3.0`，`cut_time` 在 3.08–3.20 s 内随机生成并保留两位小数，`fault_type=7`。
+
+案例按字段合并回退值。覆盖 `fault_start_time` 时，`cut_time` 仍从该固定区间回退，调用方应提供匹配的切除时刻。
 
 返回：dict，键为 transKey、side、fault_start_time、cut_time、fault_type。不修改模型；没有线路或变压器时 RuntimeError。
 
@@ -196,16 +201,16 @@
 | side | float | 0.0 | 0 首端、1 末端、(0,1) 中间位置 |
 | fault_start_time | float | 4.0 | 故障开始时间，必须 >= 0 |
 | cut_time | float 或 list[float] | 4.06 | 切除绝对时刻秒；标量同时切除，两元素列表按引脚 0、1 分别切除，不排序；单元素列表归一为标量 |
-| fault_type_index | int | 7 | 0~7，7 为三相接地故障 |
+| fault_type_index | int | 7 | `0` 表示无接地故障的支路切除，`1–7` 对应 A、B、C、AB、BC、AC、ABC 接地 |
 | other_breaker_paras | dict | None | 覆盖断路器 Name、ctrlsignal、Init、Status |
 | other_fault_paras | dict | None | 覆盖故障电阻 Init、chg、fct、I、V |
 | config_name | str | None | 线路长度表达式求值所用的参数方案，须与实际仿真一致；缺省使用模型当前参数方案 |
 
 返回：dict，包含 result、解析后的 transKey、side、fault_start_time、cut_time、fault_type。
 
-副作用：修改线路引脚，新增断路器、阶跃信号和接地故障；重复调用会叠加模型修改。`side` 位于 (0,1) 时读取线路 `Length` 拆分线路，该参数支持普通数值及 MiraScript 表达式（模型参数/全局变量），按 `config_name` 方案求值；未指定时使用模型当前参数方案，调用方须确保与仿真一致。最早的故障开始时间记录在 toolbox.fault_start_time，供 analyze_bus_voltage 确定电压判据的故障前稳态窗口。
+修改目标元件引脚并添加断路器、阶跃信号和故障电阻。接地故障类型为 `0` 时仍设置断路器切除。线路中间故障按 `config_name` 解析 `Length` 并按比例拆分，端点按 `1e-10` 的比例容差处理。`Length` 支持数值和 MiraScript 表达式。重复调用会叠加模型修改。包括类型 `0` 在内，记录最早的 `fault_start_time` 供电压分析确定窗口。
 
-异常：side 越界、cut_time 格式错误、时刻非有限/负数/早于故障开始、线路 Length 无法解析为有限数值，或 trans_key 的 label 对应多个元件时 ValueError；trans_key 无法解析为元件时 KeyError。
+`side` 越界、时间非法、`Length` 无法解析为有限数值或 label 重复时抛出 `ValueError`。目标元件或线路中间故障所需的 `Length` 键缺失时抛出 `KeyError`。本方法检查切除时刻下界，仿真结束上界由场景函数校验。
 
 ### clone_project
 
@@ -221,13 +226,15 @@ post_pf_project: Model | None 保存故障后潮流副本，初始化及重新�
 
 必填 project: Model、flow_job_name: str、flow_config_name: str。关键字参数 write_back: bool = True，stage: str = "pre_fault"（可选 "post_fault"）。stage 决定保存 pre_fault_pf_runner 或 post_fault_pf_runner，与 write_back 独立；故障前通常写回，故障后通常不写回。
 
-只负责执行、检查日志确认收敛及按需写回，不读取母线/支路表，不缓存 pf_result。返回 status（success/failed/incomplete/error）、stage（configuration/execution/solver/initialization/completed）、mode（baseline/post_fault）、convergence（confirmed/unconfirmed）、initialization（applied/not_applied）、device_limit_check=not_evaluated；提交后有 runner_id，求解日志附 warnings；失败附 message、error_type。
+返回执行摘要，含 `status`（success/failed/incomplete/error）、`stage`（configuration/execution/solver/initialization/completed）、`mode`（baseline/post_fault）、`convergence`（confirmed/unconfirmed）、`initialization`（applied/not_applied）和 `device_limit_check=not_evaluated`。取得任务后记录 `runner_id`，读取求解日志后记录 `warnings`。`message` 说明执行结果，`error_type` 仅在捕获异常并返回 `status="error"` 时出现。
 
 无错误日志且含 Power flow case solved 成功消息时确认收敛。write_back=True 时先在独立副本上 powerFlowModify，成功后更新传入模型的内存状态，保留对象身份；失败不提交部分写回。不保存云端，不替换 toolbox.project。success 表示求解及所请求的写回完成，数据表有效性由 extract_power_flow_result 单独检查，不包含设备或电压越限校核。
 
 ### extract_power_flow_result
 
 必填 runner: Any、project: Model，必须与该次潮流计算对应。先确认 run_power_flow 返回 success，再调用本方法。返回 bus_result、acline_result；母线表与支路表的格式、单位、数值由提取方法校验，缺失或无效时抛 ValueError。依据传入模型的剩余线路与变压器确认是否允许无支路表，不读取编辑模型索引。
+
+支路行按元件 key 与两端母线的组合判重，首末端互换仍视为同一端点对。同一元件 key 对应多行时，每行须有完整、不同的两端母线。三绕组变压器的等值支路各占一行。acline_result 保留原七列和平台给出的端点方向。
 
 不执行计算、不写回、不更新缓存。故障前调用方应显式将执行摘要与本方法返回值合并后赋给 toolbox.pf_result，便于调用方读取故障前简化结果；故障后结果放在独立变量中，避免覆盖基准。
 
@@ -261,19 +268,28 @@ post_pf_project: Model | None 保存故障后潮流副本，初始化及重新�
 
 `analyze_bus_voltage(measures, rated_voltage_key, *, config_name, timestamp=None, show_plots=True, save_path=None, run_id=None, low_ratio=0.7, duration=1.0)` 接收 `add_component_output_measures` 的一张登记表或同用途的登记表列表。`rated_voltage_key` 可传共用键或 `{RID: 额定电压键}`。按登记顺序合并所有非空组，读取标量电压有效值（kV），从 `toolbox.project` 逐母线解析额定电压，`config_name` 传入本次 `run_project` 使用的参数方案名。示例 workflow 的额定电压键为 `VBase`，其他母线按其接口填写。MiraScript 表达式可引用元件参数、模型参数及全局变量。所有登记均为空、缺少已登记 RID 的额定键映射、无效基值、重复实例或曲线及时间轴不一致均报错。
 
-返回 voltage_ok、analysis_scope、monitored_components、criterion、rated_voltage_kv、violations、series、plots、html_files 及运行标识。series 按图名保存（数据矩阵、时间轴、元件 key 列表）。violations 含母线、低电压起止时间、持续时长、最低电压及阈值。
+返回 `voltage_ok`、`analysis_scope`、`monitored_components`、`criterion`、`rated_voltage_kv`、`message`、`excluded_components`、`violations`、`series`、`plots`、`html_files` 及运行标识。`series["BusVoltage"]` 保存数据矩阵、时间轴和元件 key 列表。
+
+从 `toolbox.fault_start_time` 前 1 s 窗口的首个样本起检查，属性为 `None` 时从仿真起点取窗。窗口电压中位数不超过 `1e-9 kV` 的母线记入 `excluded_components`，包括母线 key、窗口电压 kV 和 p.u.，排除原因写入 `message`。全部排除时 `voltage_ok=None`。每个低电压事件记录母线、起止与恢复时刻、持续时长、最低电压及阈值。归档时按实际接地故障时刻补充分段信息。
 
 ### analyze_synchronous_generator
 
-`analyze_synchronous_generator(power_measures=None, angle_measures=None, speed_measures=None, *, config_name, rated_frequency_key=None, timestamp=None, show_plots=True, save_path=None, run_id=None)`。正式脚本按关键字传入 `angle_measures` 和 `speed_measures`。首个参数 `power_measures` 仅兼容旧调用，传入非空登记时发出弃用提示并忽略。功角和转速登记须来自同一计算方案，`config_name` 传入本次 `run_project` 使用的参数方案名。每个用途接收一张登记表或多张登记表的列表，跳过空登记；全部为空返回 `{}`。同用途各 RID 的曲线须使用相同时间轴，实例或曲线重复时报错。不同用途可分别采样。所有已登记机组共同参与功角比较，包括不同 RID 的机组对。共同参考的转子角（rad）按同一时刻两机角差解卷绕，绝对值超过 360° 判失败。只登记一台机组时 power_angle_ok 为 None。超限时记录各机组对、最大绝对角差及对应时刻。传入非空转速量测时须指定 `rated_frequency_key`（共用键或 `{RID: 额定频率键}`）。缺少已登记 RID 的键映射时报错。标幺转速乘以该键对应的额定频率（Hz，参数值缺失或为空时取 50 Hz）。各登记机组额定频率须一致，额定参数非法或不一致时抛出 ValueError。任一样本严格超出额定值 ±2% 即 frequency_ok 为假，记录各越限机组首次越限的时间和频率。结果包含实际量测项的判据、违规证据、series、plots、html_files 和运行标识。
+`analyze_synchronous_generator(power_measures=None, angle_measures=None, speed_measures=None, *, config_name, rated_frequency_key=None, timestamp=None, show_plots=True, save_path=None, run_id=None)`。
+
+- 按关键字传入 `angle_measures` 和 `speed_measures`，各接收单张登记表或登记表列表。仅处理非空且属于同一计算方案的登记。`config_name` 取本次仿真的参数方案。两组均为空时返回 `{}`。旧参数 `power_measures` 非空时发出 `DeprecationWarning`，忽略该登记。
+- 同用途曲线须共用时间轴，在每个用途内校验实例和曲线唯一性。功角比较覆盖全部已登记机组对，包括跨 RID 组合。转子电角差折回主值后解卷绕，全时段最大绝对值超过 360° 时 `power_angle_ok=False`，记录机组对的首末越限时刻及峰值。单机时 `power_angle_ok=None`。
+- 存在转速登记时须提供 `rated_frequency_key`，可传共用键或 `{RID: 额定频率键}`。额定参数缺失或为空时取 50 Hz，缺少 RID 映射、额定参数非法或组内额定频率不一致时抛出 `ValueError`。标幺转速乘以额定频率，任一样本超出 ±2% 时 `frequency_ok=False`，记录每台越限机组首次越限时刻、频率和方向。
+- 返回实际登记项对应的 `power_angle_ok`、`angle`、`frequency_ok`、`frequency`，以及 `series`、`plots`、`html_files` 和运行标识。故障前后的越限证据在归档时生成。
 
 ### check_voltage
 
-静态方法。bus_voltage_data 为二维非空有限非负数组；关键字 sample_interval=0.005 秒、fault_start_time=None、rated_voltage=None、low_ratio=0.7、duration=1.0。给定 rated_voltage（与电压矩阵等长、同单位）时以额定电压为基准，这是程序流程使用的方式；未给定时回退为故障前 1 秒（无故障时起始第 1 秒）中位数基准。低于基准 low_ratio 倍的连续样本累计达到 duration 秒返回 False，否则 True。保留每样本一个采样周期的算法约定，不检测上限。空/非有限数据、故障前中位数接近零、基准窗口覆盖不足、rated_voltage 形状或取值非法、low_ratio 不在 (0,1) 或 duration 不大于 0 时抛 ValueError。
+静态方法 `check_voltage(bus_voltage_data, *, sample_interval=0.005, fault_start_time=None, rated_voltage=None, low_ratio=0.7, duration=1.0)`。`bus_voltage_data` 为非空、有限、非负的二维数组（母线 × 采样点），一维输入按单母线处理。`rated_voltage` 展平后须与母线数一致，单位与输入电压相同。省略时以故障前 1 s 窗口的中位数为基准，`fault_start_time=None` 时取起始 1 s。
+
+从窗口首个采样点起检查。严格低于基准 `low_ratio` 倍的连续样本累计达到 `duration` 秒时返回 `False`，否则返回 `True`。每个样本计一个采样周期。数据、基准、阈值或采样间隔非法，或窗口无样本、覆盖不足时抛出 `ValueError`。
 
 ### read_cut_times_hdf5
 
-`read_cut_times_hdf5(source)` 接受文件路径或已打开的 `h5py.File`，返回 `(首端时刻, 末端时刻)`，单位为秒，顺序对应引脚 0、1。数据缺失、格式非法、负数或非有限时刻会抛出 `ValueError`。
+`read_cut_times_hdf5(source)` 接受文件路径或已打开的 `h5py.File`，读取 `cut_times` 并返回 `(首端时刻, 末端时刻)`，单位为秒，顺序对应引脚 0、1。数据缺失、格式非法、负数或非有限时刻会抛出 `ValueError`。
 
 ### save_power_flow_hdf5
 
@@ -289,7 +305,9 @@ snapshot=None 表示没有 runner，只保存来源、执行摘要和待复核�
 
 传入实际故障五元组 trans_id、side、fault_start_time、cut_time、fault_type_index，关键字 job_name、config_name 和 analysis_results（本次专用分析返回值的列表）。可选 simulation、timestamp、save_path、run_id。返回 emt_url、run_id、run_dir。
 
-暂态 HDF5 包含 initial_state、cut_times、outputs、context、analysis、logs；有电压分析时另存 bus_voltage_data、time、component_keys、rated_voltage。同步机按实际量测写入 power_angle_data（rad）和 frequency_data（Hz），各有同前缀的 _time 和 _component_keys。检查在同一次暂态运行中执行。
+写入 `data/emt_result.h5`。`initial_state` 保存故障五元组，`cut_times` 按原引脚 0、1 保存两个切除绝对时刻（秒）。`context`、`analysis`、`logs` 为 UTF-8 JSON 数据集。`outputs/plot_*/trace_*` 保存原始曲线的 `x` 和 `y`，包括向量分量。
+
+已量测项按元件 × 采样点保存矩阵。母线电压使用 `bus_voltage_data`、`time`、`component_keys`、`rated_voltage`。同步机使用 `power_angle_data`（rad）和 `frequency_data`（Hz），各有同前缀的 `_time` 与 `_component_keys`。文件属性 `analysis_scope` 标识量测范围，仅有母线电压时为 `monitored_bus_voltage_only`。归档至少需要一组量测，分析报告须匹配当前 `emt_runner`、计算方案和参数方案。
 
 ### save_analysis_result
 
@@ -297,9 +315,14 @@ snapshot=None 表示没有 runner，只保存来源、执行摘要和待复核�
 
 power_flow 按 pre_fault/post_fault 组织，每阶段含 context、analysis、execution；artifacts 含 flow_url、emt_url 和可选 plots。只投影结论，不将输入字典整体写出。
 
-返回与 `analysis_result.json` 完全一致：schema_version、run_id、model，以及两个业务块 transient_analysis、static_analysis。transient_analysis 含 job_name、config_name、result_id、fault（仅五元组）、status、checks（按量测包含 bus_voltage、angle、frequency）、data_file、plots。static_analysis 含 data_file 和 pre_fault/post_fault，每阶段含 job_name、config_name、result_id、status、checks。
+返回内容与 `analysis_result.json` 一致，顶层含 `schema_version`（当前为 6）、`run_id`、`model`、`transient_analysis`、`static_analysis`。
 
-每个检查通过时仅输出 status=passed。静态检查的失败、待复核、未评估或告警项输出 message 及相关证据：电压给 limits_pu、violations（母线及 vm_pu 等）、invalid；功率平衡给残差、容差和 P/Q 是否通过；孤岛/失负荷给缺失母线、归零负荷及隔离日志；损耗给负损耗支路数值或告警；数据不足时附 reason 或 data_issues。暂态 bus_voltage 不通过时给 criterion 和低电压 violations。暂态 angle 或 frequency 失败时给出阈值、元件和 violations。暂态状态按失败优先、至少一项通过、全部未评估的顺序分别取 failed、passed、not_evaluated。
+- `static_analysis` 含 `data_file`、`pre_fault` 和 `post_fault`。每阶段含 `job_name`、`config_name`、`result_id`、`status` 和 `checks`。异常项附 `message` 和相应证据，数据不足时可附 `data_issues`。损耗汇总完整时保留 `p_loss_mw`。孤岛或失负荷项只展开未通过或未评估的子项。
+- `transient_analysis` 含 `job_name`、`config_name`、`result_id`、`fault`、`status`、`message`、`checks`、`data_file` 和 `plots`。`fault` 保留故障五元组，`checks` 按实际判据输出 `bus_voltage`、`angle`、`frequency`。
+- 电压判据为 `failed` 时写入 `criterion` 和 `violations`。存在排除母线时附 `excluded_components` 和 `message`，包括 `passed` 或 `not_evaluated`。低电压事件的 `start_time_s`、`end_time_s` 为检查区间内的首末低压时刻，`recovery_time_s` 为恢复采样时刻，末帧仍低压时为 `null`。
+- 频率越限记录 `time_s`、`frequency_hz` 和 `direction`。机间功角越限记录 `first_violation_time_s`、`last_violation_time_s`、`max_separation_deg` 和峰值时刻 `time_s`。
+- 有接地故障且已知施加时刻时，归档为低电压事件附 `fault_relation`，为频率越限附 `first_before_fault` 和 `first_at_or_after_fault`，为功角越限附 `exceeded_before_fault` 和 `exceeded_at_or_after_fault`。
+- 暂态状态优先取 `failed`。无失败且至少一项通过时取 `passed`，其余取 `not_evaluated`。
 
 文件索引使用相对场景目录的路径。单场景保留静态和暂态各自的结论，批次索引的 overall_pass 汇总暂态布尔判据。场景脚本将摘要路径放入 saved_files.analysis_json。
 
@@ -327,26 +350,25 @@ power_flow 按 pre_fault/post_fault 组织，每阶段含 context、analysis、e
 context 包含 model_rid、model_name、saved_revision_hash、simulation_revision_hash、job_id、job_name、config_name、job、config、created_at、scenario、outages、contingency_order。
 来源使用提交时记录，不受后续写回、编辑或 runner.args 修改影响；SDK 未提供实际任务参数时保留提交方案信息，simulation_revision_hash 可为 None。
 没有本实例当前任务记录、模型或方案不匹配、场景或退出支路非法、并联约定非法时抛 ValueError。
-故障后比较的基准表由调用方放入 `snapshot["baseline_bus_tables"]`，或在 analyze_snapshot 时传 baseline_snapshot。
+故障后调用 `analyze_snapshot(..., baseline_snapshot=pre_fault_snapshot)`，传入完整的故障前快照。
 
 ### prepare_analysis_data
 
 必填 `snapshot: dict[str, Any]`；关键字 `baseline_snapshot: dict[str, Any] | None = None`。
-只按列名解析完整母线/支路表、场景和日志，不读取模型或元件 RID。基准优先取显式 baseline_snapshot.bus_tables，否则取 snapshot.baseline_bus_tables。
-返回 context、known_rows（按母线 key 索引）、branch_rows、logs、issues、bus_issues、branch_issues、baseline_available、baseline_rows、baseline_issues、baseline_logs。
-缺失、重复或无效数据记入 issues，不以零补齐。显式基准快照还解析其日志；内嵌基准表复用已完成的基准结果。
+按列名解析母线表、支路表、场景和日志。故障前数据取自 baseline_snapshot。
+返回 context、known_rows（按母线 key 索引）、branch_rows、branch_tables、outages、logs、issues、bus_issues、branch_issues、scenario_issues、baseline_rows、baseline_issues、baseline_logs、baseline_branch_tables、baseline_branch_rows、baseline_branch_issues。
+故障前快照提供母线表、支路表和日志。缺失、重复或无效数据记入 issues。
 
 ### analyze_islands
 
-必填 `data: dict[str, Any]`（prepare_analysis_data 的结果）；关键字 `zero_power_tolerance: float = 1e-6`，分别作为 MW/Mvar 的绝对判零容差。
-返回二元组 `(report, issues)`。不返回失供母线排除集合，不重建电气岛或计算失供量。
+必填 `data: dict[str, Any]`（prepare_analysis_data 的结果）。`zero_power_tolerance: float = 1e-6` 分别作为 MW/Mvar 的绝对判零容差。新增交流分区记为 needs_review。
 
-故障后同时满足两个条件时（日志有隔离、忽略或未连接提示，且相对基准有母线缺失或原有非零母线汇总负荷的 P、Q 均归零），status=failed，message 为“疑似存在孤岛或失负荷。”。
-没有明显异常时 status=passed，message 为“未发现明显孤岛或失负荷情况”。单侧证据、故障后缺基准、未确认求解成功或数据无效时为 needs_review。
-基准/当前场景没有基准表时仅筛查日志，comparison_performed=False，不声称完成前后比较。
+返回 `(report, issues)`。完整 report 含 status、connectivity 和 load_loss。failed 优先，其次是 needs_review 或 not_evaluated（总体为 needs_review），其余为 passed。分区和失负荷证据各自保存在对应的子项中。
 
-report 含 status、message、basis、load_data_scope=bus_aggregated_load、zero_power_tolerance、comparison_performed、missing_bus_keys、zeroed_load_bus_keys、zeroed_loads、log_diagnostics；数据问题附 reason。
-zeroed_loads 记录 bus、pre_p_mw、pre_q_mvar、post_p_mw、post_q_mvar。日志诊断含 isolation_messages、errors、warnings、isolated_object_keys、is_solved。
+connectivity 含 status、message、pre_existing_partitions 和 splits。splits 每条含 before（原分区母线 key 列表）和 after（拆分后的各母线列表）。故障后有母线缺失时，额外记录 missing_bus_keys 和支路核对范围，按退出支路计算预计分区。故障后保留母线的支路须与故障前支路扣除声明退出元件的结果一致。缺故障前支路表时未评估。
+
+`load_loss` 含 `status`、`message`、`comparison_performed`、`missing_loaded_buses`、`zeroed_loads`、`matched_isolation_bus_keys` 和 `quantification_status`。当前或基准数据校验有问题时优先返回 `needs_review` 并附 `reason`。否则，故障前有功或无功汇总需求大于判零容差、故障后母线缺失或负荷归零，且同一母线有新增明确隔离日志时，判为 `failed`。实际失供量为 `not_evaluated`。
+missing_loaded_buses 记录 bus、pre_p_mw、pre_q_mvar。zeroed_loads 还记录 post_p_mw、post_q_mvar。原始求解日志存于潮流 HDF5 的 logs。
 负荷使用母线 Pload/Qload 汇总，不能定位某个负荷元件或识别汇总掩盖的局部失负荷。非法容差抛 ValueError。
 
 ### analyze_voltage
@@ -362,14 +384,16 @@ zeroed_loads 记录 bus、pre_p_mw、pre_q_mvar、post_p_mw、post_q_mvar。日�
 P/Q 残差 = 发电 − 负荷 ± 并联功率 − 支路两端流入功率之和；容差取绝对容差和相对容差乘全模型规模的较大值。
 并联正值为消耗时减去，为注入时加上；未指定且存在非零并联功率时，用母线残差核实符号，不能唯一确认则 not_evaluated。
 report 含 status、scope=whole_model、bus_count、branch_count、abs_tolerance、relative_tolerance、tolerance_basis、shunt_convention、shunt_convention_basis。
-有效时另含 generation_p_mw、generation_q_mvar、load_p_mw、load_q_mvar、shunt_p_mw、shunt_q_mvar、branch_net_p_mw、branch_net_q_mvar、delta_p_mw、delta_q_mvar、tolerance_p_mw、tolerance_q_mvar、p_ok、q_ok、loss_rate；数据问题附 reason。
+branch_count 统计支路结果行数，包含三绕组变压器各绕组的等值支路。
+有效时另含 generation_p_mw、generation_q_mvar、load_p_mw、load_q_mvar、shunt_p_mw、shunt_q_mvar、branch_net_p_mw、branch_net_q_mvar、delta_p_mw、delta_q_mvar、tolerance_p_mw、tolerance_q_mvar、p_ok、q_ok；数据问题附 reason。
 有功或无功不平衡时 failed；数据不足时 not_evaluated。空支路列表按无支路计算，不能证明平台没有遗漏结果。非法容差或并联约定抛 ValueError。
 
 ### analyze_losses
 
-必填 `usable_branches: list[dict[str, Any]]`（按规范化列名解析并校验端点和功率的支路行）、`balance: dict[str, Any]`（全模型平衡报告）。关键字 `loss_rate_warning: float = 0.05`、`negative_loss_tolerance: float = 1e-6`。
-返回 `(report, issues)`，含 status、warnings、negative_branches、loss_rate、warning_threshold、branches、aggregation_complete；汇总完整时另含 p_loss_mw、q_net_consumption_mvar。
-Pij+Pji 为有功损耗，Qij+Qji 为净无功消耗（可为负），并核对可选 Ploss/Qloss 列。负有功损耗导致 failed；字段不一致为 needs_review；汇总不完整为 not_evaluated；损耗率超过经验阈值仅 warning，不作为功率平衡失败。
+必填 `usable_branches: list[dict[str, Any]]`（按规范化列名解析并校验端点和功率的支路行）、`balance: dict[str, Any]`（全模型平衡报告）。关键字 `negative_loss_tolerance: float = 1e-6`。
+返回 `(report, issues)`，含 status、negative_branches、negative_loss_tolerance、branches、aggregation_complete；汇总完整时另含 p_loss_mw、q_net_consumption_mvar。
+negative_branches 列出存在负有功损耗的元件 key。branches 每条等值支路单独记录，含 branch、frombus、tobus、p_loss_mw、q_net_consumption_mvar。
+Pij+Pji 为有功损耗，Qij+Qji 为净无功消耗（可为负），并核对可选 Ploss/Qloss 列。负有功损耗导致 failed；字段不一致为 needs_review；汇总不完整为 not_evaluated。
 单独调用时由调用方保证输入行和阈值有效；analyze_snapshot 统一完成校验。
 
 ### analyze_convergence
@@ -379,10 +403,10 @@ Pij+Pji 为有功损耗，Qij+Qji 为净无功消耗（可为负），并核对�
 
 ### analyze_snapshot
 
-必填 `snapshot: dict[str, Any]`。关键字：`baseline_snapshot: dict[str, Any] | None = None`、`zero_power_tolerance: float = 1e-6`、`abs_tolerance: float = 0.5`、`relative_tolerance: float = 0.001`、`loss_rate_warning: float = 0.05`、`negative_loss_tolerance: float = 1e-6`。
+必填 `snapshot: dict[str, Any]`。关键字参数包括 `baseline_snapshot: dict[str, Any] | None = None`、`zero_power_tolerance: float = 1e-6`、`abs_tolerance: float = 0.5`、`relative_tolerance: float = 0.001`、`negative_loss_tolerance: float = 1e-6`。
 组织数据、收敛检查、疑似孤岛/失负荷、电压、全模型功率平衡和损耗检查；不改输入、不访问 CloudPSS。
-故障后可传 baseline_snapshot，或使用已内嵌 baseline_bus_tables 的快照。
+故障后分区比较和失负荷筛查使用完整的 baseline_snapshot。
 返回 schema_version、context、analysis_scope、conclusion_scope、status、executed_checks_pass、not_evaluated、data_check、convergence_check、voltage_check、island_check、balance_check、loss_check。
-明确失败优先；没有失败但数据不足或存在未评估检查时 needs_review；其余为 passed（可含损耗 warning）。以上三种状态的 executed_checks_pass 分别为 False、None、True。
+明确失败优先。数据不足或存在未评估检查时为 needs_review，其余情况为 passed。以上三种状态的 executed_checks_pass 分别为 False、None、True。
 not_evaluated 列出 line_overload、transformer_overload、generator_pq_limits、dynamic_stability、exact_island_topology、lost_load_quantification。
 无效阈值或并联约定抛 ValueError。本报告对应当前潮流阶段的静态结论。
