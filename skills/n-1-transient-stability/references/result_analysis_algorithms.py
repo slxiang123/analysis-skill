@@ -269,13 +269,15 @@ def analyze_synchronous_generator(
 
 
 def _write_emt_hdf5(target: Path, initial_state: list[Any], series: dict, analysis: dict,
-                    plots: list[dict[str, Any]]) -> None:
+                    plots: list[dict[str, Any]], terminal_pins: list[str]) -> None:
     """保存实际分析的电压、转子角及频率，并保留平台各输出的原始时间轴。"""
     import h5py
-    cut_time = N1AnalysisToolbox.normalize_cut_time(initial_state[3], fault_start_time=initial_state[2])
+    cut_time = N1AnalysisToolbox.normalize_cut_time(
+        initial_state[3], fault_start_time=initial_state[2], terminal_count=len(terminal_pins),
+    )
     state = [*initial_state]
     state[3] = json.dumps(cut_time) if isinstance(cut_time, list) else str(cut_time)
-    cut_times = cut_time if isinstance(cut_time, list) else [cut_time, cut_time]
+    cut_times = cut_time if isinstance(cut_time, list) else [cut_time] * len(terminal_pins)
     with h5py.File(target, "w") as handle:
         handle.attrs["schema_version"] = 6
         handle.attrs["analysis_scope"] = analysis["analysis_scope"]
@@ -283,7 +285,7 @@ def _write_emt_hdf5(target: Path, initial_state: list[Any], series: dict, analys
         handle.create_dataset("initial_state", data=np.asarray(state, dtype=str).astype(object), dtype=dtype)
         times = handle.create_dataset("cut_times", data=np.asarray(cut_times, dtype=float))
         times.attrs["unit"] = "s"
-        times.attrs["terminal_pins"] = np.asarray(["0", "1"], dtype=object).astype(dtype)
+        times.attrs["terminal_pins"] = np.asarray(terminal_pins, dtype=object).astype(dtype)
         if "BusVoltage" in series:
             values, axis, keys = series["BusVoltage"]
             handle.attrs["voltage_unit"] = "kV"

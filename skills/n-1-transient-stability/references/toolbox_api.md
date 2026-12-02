@@ -6,7 +6,9 @@
 
     from n_1analysis import N1AnalysisToolbox
 
-`N1AnalysisToolbox(*, bus_rids=(), line_rids=(), transformer_rids=())` 接收 workflow 确认的母线、交流线路和变压器定义。每个关键字可传一个 RID 字符串或 RID 列表、元组。省略时该类索引为空。随机故障、批量枚举与潮流空支路表校验共用配置的支路定义；量测 RID 和参数键由 workflow 分别传给登记与分析方法。
+`N1AnalysisToolbox(*, bus_rids=(), line_rids=(), transformer_rids=(), transformer_terminal_pins=None)` 通过指定的定义 RID 建立实例索引。每类可传一个 RID 字符串或列表、元组，线路和变压器索引用于选择退出目标。默认示例采用的官方定义见 [元件适用范围](../SKILL.md#能力边界)。
+
+静态退出删除目标实例，须确认它代表整台待退设备。暂态切除内置官方双绕组和三绕组变压器的有序外部端子。适配其他变压器时，将 RID 映射到两个或三个已核实的不同绕组端，例如 `transformer_terminal_pins={rid: (pin1, pin2, pin3)}`，并核对实例接线。线路端子固定为 `0`、`1`。配置 RID 只建立索引，实际切除与量测的兼容性须按用途核实。
 
 模型编辑方法先调用 `set_initial_conditions()` 获取编辑模型。`run_project`、`run_power_flow`、`remove_component`、`extract_power_flow_result` 显式接收模型，可用于独立副本。暂态分析使用 `emt_runner`，潮流提取必须显式传入 runner。
 
@@ -30,7 +32,9 @@
 
 ### set_initial_conditions
 
-无参数。读取模型，初始化母线、线路/变压器索引、label/通道索引，清空三个 runner、pf_result 和 post_pf_project。不识别电源和负荷，不读取 BusType、pf_*、Smva、freq。delete_edges=True 时将图形连线转换为命名引脚。返回 None；缺少连接配置时 RuntimeError。
+可选 `config_name: str | None = None`。拉取模型后解析唯一的参数方案名称，省略时沿用模型保存的当前方案。图形连线在选定方案下转换为命名引脚。初始化母线、线路、变压器、label 和通道索引，并清空三类 runner、`pf_result` 和 `post_pf_project`。返回 None。连接配置缺失时抛 RuntimeError，方案无效或指定名称不唯一时抛 ValueError。
+
+`toolbox.config_name` 提供实际方案名，供前后潮流、暂态、量测和额定值分析使用。`toolbox.model_selection` 记录模型 RID、版本哈希、版本号、方案名、名称是否唯一及方案内容的 SHA-256。若模型保存的当前方案与其他方案同名，批量场景通过 `ScenarioSpec.initialize_toolbox()` 传入关键字 `expected_config_fingerprint`，按探查指纹复核原方案。
 
 ### create_canvas
 
@@ -109,7 +113,7 @@
 | name | str | None | 方案名称；不填则使用模板名称 |
 | args | dict | None | 对内置模板 args 的增量覆盖 |
 
-返回：None。方法不做同名判重，重复调用会追加方案。
+返回 None。每次调用都会追加方案。新建暂态方案时，若未在 `args` 传入 `end_time`，创建阶段省略该字段。含 N-1 切除的暂态任务在提交时可根据实际分闸时刻确定结束时间。 [结束时间校验](#resolve_transient_end_time)
 
 异常：不支持的 stype 时 ValueError；args 非 dict 时 TypeError。
 
@@ -138,9 +142,9 @@
 
 ### add_component_output_measures
 
-根据元件定义 RID 和参数中的量测输出键添加量测，支持平台元件及用户自定义元件。
+按指定的元件定义 RID 和参数输出键登记量测。工具箱接受自定义 RID。使用其输出进行判据计算前，须确认各实例的输出键可设置信号、物理量和单位与判据相符。母线电压需要有效值和对应的额定电压，机间功角需要共同参考的转子电角度，机组频率需要标幺转速和适用的额定频率。
 
-添加量测前检查元件的 `props.enabled`，即使通过 `comp_list` 显式选择也会跳过禁用元件。缺少该字段时视为启用。启用状态表达式按 `config_name` 指定的参数方案求值，省略时使用模型当前方案。状态无法求值或结果不是布尔值时抛出 `ValueError`。
+添加量测前检查元件的 `props.enabled`，即使通过 `comp_list` 显式选择也会跳过禁用元件。缺少该字段时视为启用。启用状态表达式按 `config_name` 指定的参数方案求值，省略时沿用初始化时选定的方案。状态无法求值或结果不是布尔值时抛出 `ValueError`。
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -165,52 +169,61 @@
 
 ### get_transmission_keys
 
-无参数。返回全部传输元件 key 的拷贝，供批量场景构建与只读探查使用。
+无参数。返回已配置线路、变压器 RID 对应的实例索引，包含停运设备。
 
 返回：dict，键为 `acline_keys`（交流线路 key 列表）和 `trans_keys`（变压器 key 列表），均为内部列表的拷贝。需要先 set_initial_conditions。
 
-### generate_random_fault_params
+### get_transmission_candidates
 
-| 参数 | 类型 | 默认值 | 说明 |
-|---|---|---|---|
-| seed | int 或 None | None | 随机种子；指定后使用独立随机源，不影响全局随机状态 |
+可选 `config_name: str | None = None`，默认使用工具箱初始化时选定的参数方案。返回 `config_name`、两类启用 key 列表 `acline_keys` 和 `trans_keys`，以及 `disabled` 和 `indeterminate` 两组明细。明细记录 `key`、`config_name` 和 `reason`。
 
-从已初始化的 `acline_keys` 和 `trans_keys` 中随机选择候选。`side` 随机取 0 或 1，`fault_start_time=3.0`，`cut_time` 在 3.08–3.20 s 内随机生成并保留两位小数，`fault_type=7`。
+`props.enabled` 缺省表示启用。直接布尔值和表达式均按布尔值判定，原始表达式保留在模型中。遇到表达式无效或结果并非布尔值时，将该设备记录到 `indeterminate`。以上清单仅含索引内实例。全扫描时，将探查发现但未纳入索引的线路、变压器另列为覆盖缺口。
 
-案例按字段合并回退值。覆盖 `fault_start_time` 时，`cut_time` 仍从该固定区间回退，调用方应提供匹配的切除时刻。
+### resolve_fault_target
 
-返回：dict，键为 transKey、side、fault_start_time、cut_time、fault_type。不修改模型；没有线路或变压器时 RuntimeError。
+必填 `identifier: str`，可选 `config_name: str | None = None`。根据实例 key 或唯一 label 定位设备，只检查该目标的类型和启用状态，返回唯一 key。无效 key 或 label、目标禁用或启用状态无法判定时抛出异常。批量运行时可传 `key_only=True` 复核计划中已解析的实例 key。
 
 ### normalize_cut_time
 
-静态方法，无需创建实例或获取模型。输入 cut_time 为标量或一至两个数的列表，可选关键字 fault_start_time=None、end_time=None（均为仿真绝对时刻秒）。逐端检查有限、非负、下界和上界，列表保持首端（引脚 0）、末端（引脚 1）顺序，不排序。
+静态方法，无需创建实例或获取模型。输入 `cut_time` 为标量或一至三个数的列表，可选关键字 `fault_start_time`、`end_time`（仿真绝对秒数）和 `terminal_count`（绑定具体设备时用于校验逐端列表的长度）。逐端检查有限、非负及时间边界，列表保持输入顺序。
 
-返回 float 或 list[float]；标量与单元素列表返回 float，两元素列表返回新的两元素 float 列表。格式错误、负数、非有限时刻或越界时 ValueError。
+返回 float 或 list[float]。标量与单值列表返回 float，逐端时刻返回新的列表。格式错误、负数、非有限时刻、越界或端子数量不符时抛出 ValueError。
 
 ### parse_cut_time
 
-静态方法，无需初始化。输入 value 为 JSON 文本，如 `3.1` 或 `[3.1, 3.15]`；调用 normalize_cut_time 统一校验。
+静态方法，无需初始化。输入 `value` 为 JSON 文本，例如 `3.1` 或 `[3.15, 3.10, 3.12]`。调用 `normalize_cut_time` 统一校验。
 
 返回 float 或 list[float]。文本无法解析、值类型或时间非法时 ValueError。
+
+### resolve_transient_end_time
+
+静态方法。输入 `cut_time`（标量或逐端列表）及可选 `end_time`（秒），返回实际暂态结束时间。`end_time` 省略时取 30 秒与最后一端切除时刻加 10 秒中的较大值。显式值须为有限正数，距最后一端分闸至少 5 秒，恰好 5 秒可用。间隔不足时抛出 `ValueError`。
+
+### validate_n_1_fault
+
+在编辑模型或提交求解前校验目标、已确认的电气端子、故障位置、接地类型与切除时刻。参数为 `trans_key`、`side`、`fault_start_time`、`cut_time`、`fault_type_index`，以及可选 `config_name` 和 `end_time`，语义同 `set_n_1_ground_fault`。
 
 ### set_n_1_ground_fault
 
 | 参数 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | trans_key | str | 必填 | 线路或变压器的实例 key 或显示 label；label 重复时抛 ValueError 并列出候选 key |
-| side | float | 0.0 | 0 首端、1 末端、(0,1) 中间位置 |
+| side | float | 0.0 | 0 第一端、1 第二端，(0,1) 为线路中间位置 |
 | fault_start_time | float | 4.0 | 故障开始时间，必须 >= 0 |
-| cut_time | float 或 list[float] | 4.06 | 切除绝对时刻秒；标量同时切除，两元素列表按引脚 0、1 分别切除，不排序；单元素列表归一为标量 |
+| cut_time | float 或 list[float] | 4.06 | 切除绝对秒数。标量或单值列表表示同时切除。逐端列表按声明的端子顺序填写全部时刻 |
 | fault_type_index | int | 7 | `0` 表示无接地故障的支路切除，`1–7` 对应 A、B、C、AB、BC、AC、ABC 接地 |
-| other_breaker_paras | dict | None | 覆盖断路器 Name、ctrlsignal、Init、Status |
+| other_breaker_paras | dict | None | 可覆盖断路器名称或量测等参数，保持生成的控制信号和初始闭合状态 |
 | other_fault_paras | dict | None | 覆盖故障电阻 Init、chg、fct、I、V |
-| config_name | str | None | 线路长度表达式求值所用的参数方案，须与实际仿真一致；缺省使用模型当前参数方案 |
+| config_name | str | None | 用于判断启用状态与求解线路长度。缺省使用初始化时选定的方案 |
+| end_time | float 或 None | None | 仿真结束时刻，提供时检查支路完整退出后的观察窗口 |
 
-返回：dict，包含 result、解析后的 transKey、side、fault_start_time、cut_time、fault_type。
+返回字典，包含 `result`、解析后的 `transKey`、`side`、`fault_start_time`、`cut_time`、`fault_type` 和实际有序 `terminal_pins`。
 
-修改目标元件引脚并添加断路器、阶跃信号和故障电阻。接地故障类型为 `0` 时仍设置断路器切除。线路中间故障按 `config_name` 解析 `Length` 并按比例拆分，端点按 `1e-10` 的比例容差处理。`Length` 支持数值和 MiraScript 表达式。重复调用会叠加模型修改。包括类型 `0` 在内，记录最早的 `fault_start_time` 供电压分析确定窗口。
+各外部线路端或绕组端分别串入三相断路器。标量或单值列表共用一个阶跃信号，逐端列表按端子顺序分别设置信号。信号在该端的切除时刻从 1 变为 0。标准三绕组的 `0`、`1`、`2` 分别对应绕组 1、2、3。接地位置可选第一或第二端，最后一端分闸时整台退出。
 
-`side` 越界、时间非法、`Length` 无法解析为有限数值或 label 重复时抛出 `ValueError`。目标元件或线路中间故障所需的 `Length` 键缺失时抛出 `KeyError`。本方法检查切除时刻下界，仿真结束上界由场景函数校验。
+线路中间位置按所选方案求值 `Length`，按长度比例拆线，两段的 `ModelType`、`Decoupled` 均置 0。类型为 `0` 时省去接地故障电阻，选择线路中间位置仍执行拆线。端点的比例容差为 `1e-10`。接地故障电阻的结束时刻 `fe` 默认 99999 s，可通过环境变量 `PSAT_FAULT_PERMANENT_END_TIME` 设置。接线异常时回滚本次编辑。每个场景从新读取的模型开始。
+
+`side` 越界、变压器中间故障、时间非法、端子无法确认、目标禁用或无法判定、`Length` 无法解析为有限数值或 label 重复时抛出 `ValueError`。目标元件或拆分所需的 `Length` 键缺失时抛出 `KeyError`。
 
 ### clone_project
 
@@ -232,7 +245,7 @@ post_pf_project: Model | None 保存故障后潮流副本，初始化及重新�
 
 ### extract_power_flow_result
 
-必填 runner: Any、project: Model，必须与该次潮流计算对应。先确认 run_power_flow 返回 success，再调用本方法。返回 bus_result、acline_result；母线表与支路表的格式、单位、数值由提取方法校验，缺失或无效时抛 ValueError。依据传入模型的剩余线路与变压器确认是否允许无支路表，不读取编辑模型索引。
+必填 `runner: Any` 和 `project: Model`，必须与该次潮流计算对应。先确认 `run_power_flow` 返回 success，再提取 `bus_result` 和 `acline_result`。表格格式、单位、数值或必需数据无效时抛 ValueError。是否要求支路表依据该次提交模型和参数方案的启用支路判断。无本工具箱提交记录时，可传 `config_name` 指定求值方案。
 
 支路行按元件 key 与两端母线的组合判重，首末端互换仍视为同一端点对。同一元件 key 对应多行时，每行须有完整、不同的两端母线。三绕组变压器的等值支路各占一行。acline_result 保留原七列和平台给出的端点方向。
 
@@ -245,6 +258,8 @@ post_pf_project: Model | None 保存故障后潮流副本，初始化及重新�
 返回任务 ID 表示等待流程结束，不能单凭它确认潮流收敛；潮流还须检查 run_power_flow 的日志判定及提取结果。status==-1 时，潮流直接返回 -1；暂态仅在设置 websocket_error_time 且第一条曲线缺失或早于 end_time-websocket_error_time 时重新提交，否则同样返回 -1。该容差只控制重试，不把失败状态转为成功。启动异常最多尝试 5 次，与上述递归重新提交次数分开；递归重试当前没有单独次数上限。每 10 秒检查状态；暂态输出仿真时间进度，曲线时间四舍五入到两位小数达到 end_time 时也会返回 ID。参数非法时抛 ValueError 或 TypeError，连续启动失败时抛 RuntimeError。重试保留传入模型和结果归属。
 
 三个属性 pre_fault_pf_runner、post_fault_pf_runner、emt_runner 独立；重新执行仅替换该类别的 runner，启动前清除对应旧 runner，避免启动失败后误读旧结果。暂态分析按量测登记中的计算方案名，从当前模型读取 end_time 校验曲线覆盖范围。
+
+提交含工具箱所设 N-1 切除的暂态任务时，按实际模型的分闸阶跃复核观察窗口。新建任务省略 `end_time` 时，用 `resolve_transient_end_time()` 确定并写入任务的实际结束时间。
 
 ### get_runner_logs
 
@@ -289,7 +304,7 @@ post_pf_project: Model | None 保存故障后潮流副本，初始化及重新�
 
 ### read_cut_times_hdf5
 
-`read_cut_times_hdf5(source)` 接受文件路径或已打开的 `h5py.File`，读取 `cut_times` 并返回 `(首端时刻, 末端时刻)`，单位为秒，顺序对应引脚 0、1。数据缺失、格式非法、负数或非有限时刻会抛出 `ValueError`。
+`read_cut_times_hdf5(source)` 接受文件路径或已打开的 `h5py.File`，返回 `cut_times` 中按端子排列的秒数元组。历史双端文件可省略端子属性。三端数据集须带有效的有序 `terminal_pins` 和 `unit="s"` 属性。数据缺失、格式非法、负数或非有限时刻会抛出 `ValueError`。包级同名函数为同一入口。
 
 ### save_power_flow_hdf5
 
@@ -303,9 +318,9 @@ snapshot=None 表示没有 runner，只保存来源、执行摘要和待复核�
 
 ### save_emt_hdf5
 
-传入实际故障五元组 trans_id、side、fault_start_time、cut_time、fault_type_index，关键字 job_name、config_name 和 analysis_results（本次专用分析返回值的列表）。可选 simulation、timestamp、save_path、run_id。返回 emt_url、run_id、run_dir。
+从 `set_n_1_ground_fault()` 返回值传入实际故障五元组。`transKey` 对应 `trans_id`，`fault_type` 对应 `fault_type_index`，`side`、`fault_start_time`、`cut_time` 同名传入。关键字 `job_name`、`config_name` 和 `analysis_results` 取本次运行的计算方案、参数方案及判据报告列表。`terminal_pins` 取故障设置的返回值，省略时沿用工具箱记录的实际端子。历史双端调用可省略端子，按 `0`、`1` 保存。可选 simulation、timestamp、save_path、run_id。返回 emt_url、run_id、run_dir。
 
-写入 `data/emt_result.h5`。`initial_state` 保存故障五元组，`cut_times` 按原引脚 0、1 保存两个切除绝对时刻（秒）。`context`、`analysis`、`logs` 为 UTF-8 JSON 数据集。`outputs/plot_*/trace_*` 保存原始曲线的 `x` 和 `y`，包括向量分量。
+写入 `data/emt_result.h5`。`initial_state` 保持故障五元组的顺序，`cut_times` 写入已接入端子的逐端绝对秒数，并记录有序 `terminal_pins` 和 `unit=s`。`context`、`analysis`、`logs` 为 UTF-8 JSON 数据集。`outputs/plot_*/trace_*` 保存原始曲线的 `x` 和 `y`，包括向量分量。
 
 已量测项按元件 × 采样点保存矩阵。母线电压使用 `bus_voltage_data`、`time`、`component_keys`、`rated_voltage`。同步机使用 `power_angle_data`（rad）和 `frequency_data`（Hz），各有同前缀的 `_time` 与 `_component_keys`。文件属性 `analysis_scope` 标识量测范围，仅有母线电压时为 `monitored_bus_voltage_only`。归档至少需要一组量测，分析报告须匹配当前 `emt_runner`、计算方案和参数方案。
 
@@ -315,10 +330,10 @@ snapshot=None 表示没有 runner，只保存来源、执行摘要和待复核�
 
 power_flow 按 pre_fault/post_fault 组织，每阶段含 context、analysis、execution；artifacts 含 flow_url、emt_url 和可选 plots。只投影结论，不将输入字典整体写出。
 
-返回内容与 `analysis_result.json` 一致，顶层含 `schema_version`（当前为 6）、`run_id`、`model`、`transient_analysis`、`static_analysis`。
+返回内容与 `analysis_result.json` 一致，顶层含 `schema_version`（当前为 6）、`run_id`、`model`、`transient_analysis`、`static_analysis`，已知模型版本时写入 `model_revision`。
 
 - `static_analysis` 含 `data_file`、`pre_fault` 和 `post_fault`。每阶段含 `job_name`、`config_name`、`result_id`、`status` 和 `checks`。异常项附 `message` 和相应证据，数据不足时可附 `data_issues`。损耗汇总完整时保留 `p_loss_mw`。孤岛或失负荷项只展开未通过或未评估的子项。
-- `transient_analysis` 含 `job_name`、`config_name`、`result_id`、`fault`、`status`、`message`、`checks`、`data_file` 和 `plots`。`fault` 保留故障五元组，`checks` 按实际判据输出 `bus_voltage`、`angle`、`frequency`。
+- `transient_analysis` 含 `job_name`、`config_name`、`result_id`、`fault`、`status`、`message`、`checks`、`data_file` 和 `plots`。`fault` 保留故障五元组及有序 `terminal_pins`，`checks` 按实际判据输出 `bus_voltage`、`angle`、`frequency`。
 - 电压判据为 `failed` 时写入 `criterion` 和 `violations`。存在排除母线时附 `excluded_components` 和 `message`，包括 `passed` 或 `not_evaluated`。低电压事件的 `start_time_s`、`end_time_s` 为检查区间内的首末低压时刻，`recovery_time_s` 为恢复采样时刻，末帧仍低压时为 `null`。
 - 频率越限记录 `time_s`、`frequency_hz` 和 `direction`。机间功角越限记录 `first_violation_time_s`、`last_violation_time_s`、`max_separation_deg` 和峰值时刻 `time_s`。
 - 有接地故障且已知施加时刻时，归档为低电压事件附 `fault_relation`，为频率越限附 `first_before_fault` 和 `first_at_or_after_fault`，为功角越限附 `exceeded_before_fault` 和 `exceeded_at_or_after_fault`。

@@ -9,6 +9,8 @@
    批量完成标记（复用场景函数而不内联 run_project 的批量脚本按
    "批量（复用场景函数）"检查后三项）。
 3. 复用单场景函数：只调用 run_scenario 的脚本。
+4. 仅生成工况：读取候选并输出参数；--sampling-only 按此交付范围检查，
+   包括使用自定义采样函数的脚本。检查限于脚本中可识别的直接调用。
 
 只解析源代码，不导入 CloudPSS，不读取凭据，也不会提交远程仿真。
 环境变量采用白名单策略；调用方可用 --token-env / --api-url-env
@@ -29,7 +31,8 @@ from pathlib import Path
 WORKFLOW_COMPONENT_INPUTS = {
     "STANDARD_BUS_RID", "STANDARD_BUS_VOLTAGE_KEY", "STANDARD_BUS_RATED_VOLTAGE_KEY",
     "SYNCHRONOUS_GENERATOR_RID", "GENERATOR_POWER_KEY", "GENERATOR_ANGLE_KEY", "GENERATOR_SPEED_KEY",
-    "GENERATOR_FREQUENCY_KEY", "TRANSMISSION_LINE_RID", "TRANSFORMER_3P2W_RID", "TRANSFORMER_3P3W_RID",
+    "GENERATOR_FREQUENCY_KEY", "TRANSMISSION_LINE_RID", "TRANSMISSION_LINE_ROUTER_RID", "TRANSMISSION_LINE_RIDS",
+    "TRANSFORMER_3P2W_RID", "TRANSFORMER_3P3W_RID",
     "TRANSFORMER_RIDS", "POWER_FLOW_BRANCH_RIDS",
 }
 REQUIRED_IMPORTS = {"N1AnalysisToolbox"}
@@ -47,7 +50,6 @@ REQUIRED_CALLS = {
     "set_initial_conditions",
     "create_sa_canvas",
     "create_job",
-    "create_config",
     "run_power_flow",
     "extract_power_flow_result",
     "extract_power_flow_snapshot",
@@ -65,6 +67,15 @@ ANALYSIS_CALLS = {"check_voltage", "read_cut_times_hdf5", "analyze_snapshot",
                   "prepare_analysis_data", "analyze_islands", "analyze_voltage",
                   "analyze_power_balance", "analyze_losses", "analyze_convergence"}
 ANALYSIS_RESULT_FILE = "analysis_result.json"
+SAMPLING_TARGET_CALLS = {"select_fault_target", "get_transmission_candidates", "resolve_fault_target",
+                         "revalidate_target", "build_scenarios"}
+SAMPLING_INCOMPATIBLE_CALLS = {
+    "run_scenario", "run_batch", "main_batch", "run_project", "run_power_flow",
+    "set_n_1_ground_fault", "remove_component", "create_sa_canvas", "create_job",
+    "add_comp_in_canvas", "add_component_output_measures", "save_power_flow_hdf5", "save_emt_hdf5",
+    "n_1analysis.main", "demo_n1.main", "demo_batch_n1.main", "single_n1_analysis.main",
+    "batch_n1_analysis.main", "project.run", "project.addComponent", "project.removeComponent",
+}
 BATCH_COMPLETION_MARKER = "=== N-1 批量分析流程完成 ==="
 ALLOWED_ENVIRONMENT_VARIABLES = {
     "SIMSTUDIO_TOKEN",
@@ -100,6 +111,7 @@ def validate(
     *,
     token_env: Sequence[str] = (),
     api_url_env: Sequence[str] = (),
+    sampling_only: bool = False,
 ) -> tuple[list[str], str]:
     """返回检查错误和模式；额外连接变量名须由调用方显式声明。"""
     errors: list[str] = []
@@ -109,37 +121,57 @@ def validate(
     except (OSError, SyntaxError) as error:
         return [f"无法解析 {path}: {error}"], "未知"
 
-    imported_names = {
-        alias.name.split(".")[-1]
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.Import, ast.ImportFrom))
-        for alias in node.names
-    }
+    imports: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                imports[alias.asname or alias.name] = f"{node.module or ''}.{alias.name}"
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.split(".")[0]
+                imports[alias.asname or root] = alias.name if alias.asname else root
+    imported_names = {name.split(".")[-1] for name in imports.values()}
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module == "n_1analysis.n_1_analysis_toolbox":
             for alias in node.names:
                 if alias.name in WORKFLOW_COMPONENT_INPUTS:
                     errors.append(f"第 {node.lineno} 行的 {alias.name} 应由 workflow 定义；工具箱没有此导出")
-    if not ((REQUIRED_IMPORTS | BATCH_IMPORTS | ANALYSIS_IMPORTS) & imported_names):
+    if not ((REQUIRED_IMPORTS | BATCH_IMPORTS | ANALYSIS_IMPORTS | {"fault_sampling", "sample_fault_params"}) & imported_names):
         errors.append(
             "缺少 N1AnalysisToolbox、n_1analysis.batch 编排函数或 HDF5 读取接口导入"
         )
 
-    called_methods = {
-        node.func.attr
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-    }
-    called_functions = {
-        node.func.id
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-    }
+    called_methods = set()
+    called_functions = set()
+    qualified_calls = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if isinstance(node.func, ast.Name):
+            name = imports.get(node.func.id, node.func.id)
+            called_functions.add(name.split(".")[-1])
+        elif isinstance(node.func, ast.Attribute):
+            root, dot, tail = ast.unparse(node.func).partition(".")
+            name = imports.get(root, root) + dot + tail
+            called_methods.add(node.func.attr)
+        else:
+            continue
+        qualified_calls.add(".".join(name.split(".")[-2:]))
+    if "ScenarioSpec" in imported_names and "initialize_toolbox" in called_methods:
+        called_methods.add("set_initial_conditions")
+    calls = called_methods | called_functions
+    incompatible = (calls | qualified_calls) & SAMPLING_INCOMPATIBLE_CALLS
 
     # 调用 run_project 的是全流程脚本（11 阶段编排内联在场景函数中）；
     # 调用 run_batch 的是批量脚本（内联或复用场景函数），追加批量必查
     # 项；只复用 run_scenario 的按复用模式检查。
-    if "run_batch" in called_functions:
+    if sampling_only:
+        mode = "仅生成工况"
+        if incompatible:
+            errors.append("仅生成工况的脚本含有模型编辑或计算调用: " + "、".join(sorted(incompatible)))
+        if not calls & SAMPLING_TARGET_CALLS:
+            errors.append("请从当前算例取得候选或核实指定的故障目标")
+    elif "run_batch" in called_functions:
         if "run_project" in called_methods:
             mode = "全流程批量"
             if missing := REQUIRED_CALLS - called_methods:
@@ -192,7 +224,7 @@ def validate(
             + "、".join(sorted(disallowed_environment_variables))
         )
 
-    if "line_buffering" not in source and "flush=True" not in source:
+    if mode != "仅生成工况" and "line_buffering" not in source and "flush=True" not in source:
         errors.append(
             "脚本未启用行缓冲输出；后台运行（nohup/重定向）时日志无法实时写入文件"
         )
@@ -204,8 +236,9 @@ def validate(
         and node.name == "main"
     ]
     if not functions:
-        errors.append("脚本应定义 main() 函数")
-    elif mode != "分析型":
+        if mode != "仅生成工况":
+            errors.append("脚本应定义 main() 函数")
+    elif mode not in {"分析型", "仅生成工况"}:
         args = functions[0].args
         names = {
             argument.arg
@@ -228,6 +261,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description="静态检查 N-1 编排脚本，不读取环境变量值或运行脚本")
     parser.add_argument("script", type=Path, help="待检查的脚本路径")
+    parser.add_argument("--sampling-only", action="store_true", help="检查只读选元件、生成故障参数的脚本")
     parser.add_argument("--token-env", action="append", default=[], metavar="NAME",
                         help="已确认的自定义令牌环境变量名；可重复指定，只传名称")
     parser.add_argument("--api-url-env", action="append", default=[], metavar="NAME",
@@ -236,7 +270,8 @@ def main(argv: list[str] | None = None) -> int:
         args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     except SystemExit as error:
         return int(error.code)
-    errors, mode = validate(args.script, token_env=args.token_env, api_url_env=args.api_url_env)
+    errors, mode = validate(args.script, token_env=args.token_env, api_url_env=args.api_url_env,
+                            sampling_only=args.sampling_only)
     if errors:
         for error in errors:
             print(f"错误: {error}")

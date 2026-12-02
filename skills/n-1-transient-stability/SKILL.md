@@ -1,107 +1,157 @@
 ---
 name: n-1-transient-stability
-description: 在 CloudPSS 上编写或执行线路、变压器单次或批量 N-1 分析。各类拓扑均支持故障前后潮流检查和暂态母线电压分析。电源侧暂态判据限于传统同步发电机的频率和机间功角。支持随机采样、指定元件和全扫描。
+description: 按 CloudPSS 运行方式设置故障并执行单次或批量 N-1 分析。适用于交流线路、双绕组和三绕组变压器退出，检查退出前后潮流，可仿真逐端切除，评估母线持续低电压、同步机频率和机间功角。
 ---
 
 # N-1 静态与暂态稳定性分析
 
-先只读探查模型，再按案例编排计算。仅要求生成脚本时，完成探查和静态校验。
+对指定算例执行 N-1 校核，交付计算结果。将“随机生成故障”“第 5 秒施加故障”“逐个元件设置故障”作为单次或批量计算的工况要求。确定目标和参数后继续执行：纯静态任务计算设备退出前后潮流；含暂态故障的任务继续模拟施加故障和分闸，按可用量测给出结论。
+
+用户询问规则或判据时直接解释。只有明确要求“只列工况，暂不计算”或“只写脚本”时，才按指定范围交付清单或经校验的脚本。
 
 ## 资源
 
-- 编写流程时查阅工具箱接口和单次编排。 [工具箱 API](references/toolbox_api.md) · [单次案例](examples/single_n1_analysis.py)
+按需查阅下列资源。本文已说明的内容直接使用；需要补充实现细节或判据依据时，按任务选择对应文件并定位到相关章节或函数。
+
+- 单次案例默认执行静态和暂态，加 `--static-only` 只执行静态。探查确认元件 RID 和接口与示例一致后，可直接复用示例配置。 [工具箱 API](references/toolbox_api.md) · [单次案例](examples/single_n1_analysis.py)
 - 批量任务通过库构建并执行场景。 [批量 API](references/batch_api.md) · [批量案例](examples/batch_n1_analysis.py)
 - 查阅各项分析的计算原理、阈值与适用条件。 [分析原理与判据](references/result_analysis.md)
 - 审查算法时阅读源码参考。 [算法源码参考](references/result_analysis_algorithms.py)
 
 ## 环境与连接
 
+以下环境用于读取算例和运行脚本。解释默认规则或判据时直接使用本文及参考资料。
+
 - 使用 Python ≥ 3.12 的工作区 `.venv`。需新建时用 `python -m venv .venv`，或用 `uv venv .venv --python <版本>`。定位本 Skill 的 `assets/n_1analysis-*.whl`，用虚拟环境解释器执行 `-m pip install "<wheel>"`。无 pip 时用 `uv pip install --python <解释器> "<wheel>"`。存在同级 `vendor/` 时优先加 `--no-index --find-links <vendor>`。
 - 用同一解释器验证包版本与导入路径，并执行探查、校验和正式脚本。同版本 wheel 更新时强制重装。环境创建、安装或导入失败时停止并报告解释器、失败命令和错误摘要。
-- 运行时从环境变量读取连接配置，令牌依次取 `SIMSTUDIO_TOKEN`、`CLOUDPSS_TOKEN`，地址取 `CLOUDPSS_API_URL`，缺省为 `https://cloudpss.net/`。部署指定自定义变量时优先读取并显式传入 `set_config(token=..., api_url=...)`。探查器和校验器分别用 `--token-env`、`--api-url-env` 接收变量名。
-- 保护凭据，禁止硬编码、回显或复制令牌，禁止直接读取 `.env` 内容。脚本使用已安装的包，避免复制工具箱、重写算法或向 `sys.path` 添加 Skill 目录。按用户授权范围编辑工作区文件。
+- 案例从进程环境读取连接配置，令牌依次取 `SIMSTUDIO_TOKEN`、`CLOUDPSS_TOKEN`，地址取 `CLOUDPSS_API_URL`，缺省为 `https://cloudpss.net/`。部署指定自定义变量时优先读取并显式传入 `set_config(token=..., api_url=...)`。探查器可从工作区 `.env` 补足环境变量。探查器和校验器均使用 `--token-env`、`--api-url-env` 接收变量名。
+- 保护凭据，禁止硬编码、回显或复制令牌。排查连接配置时仅核对环境变量名称及是否已设置。脚本使用已安装的包，避免复制工具箱、重写算法或向 `sys.path` 添加 Skill 目录。按用户授权范围编辑工作区文件。
 
 ## 输入与缺省值
 
-必填 `cloudpss_model`，格式为 `model/{username}/{project_key}`。模型 RID 映射、量测输出键和额定参数键来自探查。
+读取具体算例时传入 `cloudpss_model`，格式为 `model/{username}/{project_key}`。生成工况只核实本次目标和故障参数；纯静态任务只选择退出设备；需要暂态判据时再核实量测输出键和额定参数键。
 
-- `trans_key` 接收线路或变压器实例 key 或唯一 label。用户未指定目标时随机选取。
-- `side` 取 `0` 表示首端，`1` 表示末端，`(0,1)` 表示线路长度比例。
+- `config_name`（CLI 为 `--config-name`）接收模型中唯一的参数方案名称，缺省使用模型保存的当前方案。
+- `trans_key` 接收所选方案中符合适用范围且启用的线路或变压器实例 key 或唯一 label。未指定目标时从这些候选中随机选取。
+- `side` 指定故障位置，`0` 为第一个端子，`1` 为第二个端子。仅线路支持 `0 < side < 1`，表示沿线路的长度比例。三绕组变压器同样取 `0` 或 `1`，切除仍覆盖三个绕组。
 - `fault_start_time` 为有限非负秒数，应晚于仿真初始化。
-- `cut_time` 为有限非负的绝对时刻（秒），各值满足 `fault_start_time ≤ cut_time ≤ end_time`。标量或单值列表表示同时切除，双值列表保留引脚 0、1 的顺序。
+- `cut_time` 为有限非负的绝对时刻（秒），每端切除时刻须在故障开始时刻或之后。标量或单值列表表示同时切除。逐端输入须给出全部端子的时刻，按声明的端子顺序填写。标准两端设备为 `0`、`1`，标准三绕组为 `0`、`1`、`2`。单次和批量示例的 `--cut-time` 接收空格分隔的时刻，例如 `--cut-time 3.12 3.10 3.15`。
 - `fault_type` 取 `0` 表示无接地故障的支路切除，`1–7` 依次对应 A、B、C、AB、BC、AC、ABC 接地。
-- `end_time`、`step_time`、`sample_freq`、`n_cpu` 为正数。`solver_option`、`show_logs`、`show_plots` 按案例接口传入。
+- `end_time` 可省略，工具箱取 30 秒与最晚切除时刻加 10 秒中的较大值。显式给定时须为有限正数，并在最后一端分闸后保留至少 5 秒。间隔不足时，提交前报告最后分闸时刻、用户设定的结束时刻和所需的最早结束时刻。
+- `step_time`、`sample_freq`、`n_cpu` 为正数。`solver_option`、`show_logs`、`show_plots` 按案例接口传入。
 
-采用单次案例的运行缺省值 `end_time=30`、`step_time=0.00005`、`sample_freq=200`、`n_cpu=1`、`solver_option=0`。未指定的故障字段用 `generate_random_fault_params()` 补齐。其缺省开始时刻为 3 s、切除时刻为 3.08–3.20 s、故障类型为 7。合并后打印并校验实际值。
+单次案例的运行缺省值为 `step_time=0.00005`、`sample_freq=200`、`n_cpu=1`、`solver_option=0`。
 
-由模型路径和流程生成用户名、项目 key、方案名、运行及批次标识、归档路径和判据结果。应用脚本解析 `save_path`，优先取显式值，其次取 `N1_SAVE_PATH`，缺省为脚本同级 `results/`。相对路径以脚本目录为基准。
+- 先选元件，再生成故障参数。沿用用户指定或场景清单中的目标，仅在目标缺省时从启用候选中抽取。单次和批量工作流共用同目录的采样脚本，复制工作流时一并携带。 [默认采样脚本](examples/fault_sampling.py)
+- 默认随机选首端或末端，在 `3.0 s` 施加 ABC 三相接地短路（`fault_type=7`）。保留显式输入；切除时刻缺省时，在实际开始时刻上加 `0.08–0.20 s` 的均匀随机持续时间。用户要求自定义抽样时，只调整任务脚本中对应字段的范围、候选集或权重，使用传入的场景随机源。
+- 随机选故障类型时，区分按三类（单相、两相、三相）抽样和按七种相别组合抽样。要求遍历类型时，为每个目标按指定类型各建一个场景。向用户简述随机项和固定值，自定义抽样时说明范围和概率，有种子时一并注明。
+
+例如，要求“故障开始时间设置为 5 s，随机生成一个故障信息”时，向单次工作流传入 `fault_start_time=5.0`。工作流选取一个启用元件，以 5.08–5.20 s 范围内抽到的时刻分闸，完成潮流和暂态分析后报告本次工况及结果。
+
+由模型路径和流程生成用户名、项目 key、运行及批次标识、归档路径和判据结果。应用脚本解析 `save_path`，优先取显式值，其次取 `N1_SAVE_PATH`，缺省为脚本同级 `results/`。相对路径以脚本目录为基准。
 
 ## 能力边界
 
-- **静态分析。** 适用于具备潮流结果的传统、新能源及混合拓扑。
-- **暂态母线电压。** 各类拓扑均可量测母线电压并检查持续低电压，包括光伏、风电及混合拓扑。按探查结果配置电压有效值输出和额定电压参数。接口或参数无法确认时，记录缺项及原因。
+- **元件适用范围。** 单次和批量示例默认使用下表中的官方定义。按用户要求分别确定退出目标和量测对象。遇到其他官方变型或用户自定义的同类元件时，逐项核实本次操作所依赖的接口。
+
+  | 用途 | 示例使用的官方元件 RID |
+  | --- | --- |
+  | 交流线路退出（两端切除） | `model/CloudPSS/TransmissionLine`、`model/CloudPSS/TranssmissionLineRouter` |
+  | 三相双绕组、三相三绕组变压器整台退出 | `model/CloudPSS/_newTransformer_3p2w`、`model/CloudPSS/_newTransformer_3p3w` |
+  | 三相母线电压量测 | `model/CloudPSS/_newBus_3p` |
+  | 同步发电机频率和转子功角量测 | `model/CloudPSS/SyncGeneratorRouter` |
+
+  用户自定义元件的兼容性需要针对具体用途验证。静态退出须确认删除该实例能代表整台设备退出。暂态切除还须确认全部外部绕组端或线路端与实际接线。量测须确认输出的物理量、单位、维度及所用基准。自定义同步机缺少可信的功角输出时，可继续运行输入齐全的潮流和母线电压检查，机间功角结论只涉及已登记且参考一致的机组对。
+
+  对尚未验证的设备，列出类型、RID、实例 key、受影响的操作和依据缺口。点名目标无法按要求切除时，说明该场景缺项，保留用户指定的目标。全扫描可对已确认的候选继续执行，并按下文“基准工况与在运支路”交代未覆盖的设备。
+
+- **暂态辅助元件。** 工具箱按需创建或复用官方三相断路器 `_newBreaker_3p`、阶跃信号源 `_newStepGen`、三相故障电阻 `_newFaultResistor_3p`、接地元件 `GND` 和输出通道 `_newChannel`（RID 前缀均为 `model/CloudPSS/`）。纯静态流程无需添加这些元件。
+- **静态分析。** 对故障前、故障后分别检查潮流收敛、母线电压、交流分区变化与疑似失负荷、全模型有功和无功平衡、支路损耗。用户笼统要求“N-1 安全校核”时，先说明这五项范围。线路和变压器过载、发电机 P/Q 限值及实际失供量需另行校核，报告将其列为未评估。 [静态判据](references/result_analysis.md#静态分析)
+- **三绕组变压器。** 对单实例代表整台设备的变压器，故障后潮流删除整个实例。暂态在三个已确认的绕组外部端子串接三相断路器，最后一端分闸时整台退出。已确认静态退出范围但仍缺暂态端子或接线依据时，可交付纯静态结果并说明暂态缺项。
+- **暂态母线电压。** 具有兼容量测接口和额定电压参数的母线可检查持续低电压，覆盖符合条件的光伏、风电及混合拓扑。接口或参数无法确认时，记录缺项及原因。
 - **暂态电源分析。** 功角和频率判据仅适用于具备相应量测的传统同步发电机，包括混合拓扑中的同步发电机。光伏、风机等新能源电源本体的暂态响应超出当前能力范围。纯新能源场景的暂态分析限于母线电压。混合场景仅对已确认的传统同步发电机配置机组判据。
 - **覆盖确认。** 依据元件定义确认电源类型。类型未确认的电源暂不配置机组判据。报告列明已分析的电源类型和量测缺项。
 
 ## 模型探查
 
-在工作区用虚拟环境解释器运行 [探查器](scripts/probe_model.py)，从实际 Skill 目录定位脚本。
+在工作区用虚拟环境解释器运行 [探查器](scripts/probe_model.py)，先生成顶层元件的 RID 目录。
 
 ~~~text
-<解释器> "<Skill目录>/scripts/probe_model.py" --cloudpss-model model/<owner>/<project> --output results/model_probe.json
+<解释器> "<Skill目录>/scripts/probe_model.py" --cloudpss-model model/<owner>/<project> --output results/model_probe/component_catalog.json
 ~~~
 
-1. 核对 `model`、`model_revision`。用 `type_summary` 和 `components_by_definition` 识别顶层母线、交流线路、变压器与全部电源 RID，包括自定义元件。用 `definition_errors` 标记待确认定义。探查保留原始连线，范围限于顶层。
-2. 在 `definitions[RID].revision` 中核对 `parameters[].items[]`、分组生效条件、`pins` 和 `documentation`。用 `instances` 的 `args`、`pins` 及键出现次数核实适用实例。按物理含义、单位和维度选择接口。量测使用可通过 `args[measured_key]` 设置的标量输出，额定参数保留表达式，由计算参数方案求值。
-3. 核对目标属于配置的线路或变压器 RID，并具备引脚 `"0"`、`"1"`。线路中间故障须支持按 `Length` 拆分。用户指定目标时匹配唯一实例，存在多个匹配时列出候选 key 供选择。随机或全扫描时核对候选范围。
-4. 记录用途、RID、键、单位、适用实例及依据。用户已有映射须经当前模型核对。发现模型结构变化时重新探查。
+目录的 `components` 按 RID 汇总顶层图纸中有元件定义的实例，给出名称、描述和实例数。计数包括停运设备。核对 `model`、`model_revision`；`current_config_index` 是模型保存的方案索引，有效时从 `config_names` 读取方案名，本次实际方案以工具箱初始化结果为准。结合 RID、名称和描述选择本次所需类型。自定义封装内部需另行探查。
+
+用一个或多个 `--rid` 查询选中定义。每个 `--rid` 都必须出现在当前模型顶层目录中，使用 `--output` 指定定义报告路径。
+
+~~~text
+<解释器> "<Skill目录>/scripts/probe_model.py" --cloudpss-model model/<owner>/<project> --rid model/CloudPSS/_newBus_3p --rid model/CloudPSS/TranssmissionLineRouter --output results/model_probe/component_definitions.json
+~~~
+
+1. 核对两次探查的模型版本，模型结构变化时重新探查。两阶段均检查 `definition_errors`。某 RID 定义查询失败时仍保留实例计数和清单，该定义的接口须另行核实。查询成功后在 `definitions[RID].revision` 查看定义版本、参数及分组条件、引脚和说明；需要图形数据时加 `--include-graphic`。
+2. `type_summary[RID]` 的 `arg_key_counts`、`pin_key_counts` 表示含该键的实例数。数量可用于发现覆盖缺口，参数值、引脚接线和投退状态须在具体实例及所选方案下核实。按物理含义、单位和维度选择标量量测输出，额定参数由所选方案求值。
+3. 定义报告同目录的 `instances_selected.json` 和 `instances_other.json` 按本次选择的 RID 分组，每个实例仅记录 `key`、`label`。重复查询会更新这两份索引；按需在同一次命令中传入全部所需 RID，或为各次查询指定不同输出目录。
+4. 暂态切除前，在所选参数方案初始化后核实实际接线和投退状态，核对外部电气端子及图形连线转换后的接入节点。标准三绕组定义的 `revision.pins` 将 `0`、`1`、`2` 标为绕组 1、2、3 的三相端子。分接头输入、中性点和中心母线均在切除回路之外。其他变压器可通过 `transformer_terminal_pins` 声明两个或三个已核实的有序绕组端。线路接线固定使用 `0`、`1`。选线路中间位置还须确认该模型可按 `Length` 拆分。 [故障设置接口](references/toolbox_api.md#set_n_1_ground_fault)
+5. 记录用途、RID、键、单位、适用实例及依据。用户已有映射须经当前模型核对。
 
 按探查结果配置脚本。
 
-- 为 `N1AnalysisToolbox` 配置 `bus_rids`、`line_rids`、`transformer_rids`。每类可含多个 RID，缺少的类传空元组。批量候选与场景运行使用同一配置。
+- 为 `N1AnalysisToolbox` 配置 `bus_rids`、`line_rids`、`transformer_rids`。示例中的官方两类变压器沿用工具箱内置的有序端子映射。批量候选筛选与各场景运行使用相同的分类 RID。静态检查所用的负荷、并联补偿和支路功率等数据来自潮流结果表，无需为负荷或并联补偿元件单独配置 RID。
 - **母线持续低电压**使用 `MEASUREMENTS` 的 `bus` 项登记电压有效值（kV），在 `BUS_RATED_VOLTAGE_KEYS` 按 RID 配置额定电压键（kV）。
 - **同步机机间功角**使用 `angle` 项登记共同参考下的转子电角度（rad）。至少两台机组时比较全部机组对，含跨 RID 组合。单机保留曲线，判据为未评估。
-- **同步机频率**使用 `speed` 项登记标幺转速，在 `GENERATOR_FREQUENCY_KEYS` 按 RID 配置额定频率键（Hz）。
+- **同步机频率**使用 `speed` 项登记标幺转速，在 `GENERATOR_FREQUENCY_KEYS` 按 RID 配置额定频率键（Hz）。同次频率比较要求各已登记机组额定频率一致。键已配置但实例值缺失或为空时，工具箱回退到 50 Hz，使用时须核实该基准适用于本机。
 
 每个 RID 与用途在 `MEASUREMENTS` 配置一行，包含用途、RID、输出键和图名。所需接口或额定参数无法确认时，省略该量测行。
 
+## 基准工况与在运支路
+
+在转换图形连线前选择用户指定的参数方案，省略时沿用模型保存的当前方案。记录初始化得到的实际方案名和模型版本。候选筛选、前后潮流、暂态、线路长度、量测和额定参数均使用同一方案。比较多个方案时分别初始化和运行场景。
+
+对已配置 RID 的线路和变压器，`get_transmission_candidates()` 按所选方案求值 `props.enabled`。字段缺省为启用。随机和全扫描只选已确认启用的设备，并分别保留禁用和状态无法判定的清单。点名设备未纳入索引、已禁用或状态无法判定时，工具箱在提交计算前报错。
+
+全扫描前，将两份实例索引中已识别的线路和变压器，与所选方案下启用、禁用和状态待定的设备逐项核对。将未配置 RID 的线路和变压器单列为覆盖缺口，说明类型、实例 key 和未纳入原因。自定义封装内部范围不明时注明探查深度。报告已确认启用的候选数；执行计算时另报实际尝试的场景数。启用候选为空时说明原因。
+
 ## 场景编排
 
-每个 `run_scenario()` 新建工具箱，设置 `delete_edges=True` 后调用 `set_initial_conditions()` 获取模型并将图形连线转换为命名引脚。模型编辑限于内存副本，提交计算消耗远程资源。
+每个 `run_scenario()` 新建工具箱，设置 `delete_edges=True` 后由 `ScenarioSpec.initialize_toolbox()` 获取模型并将图形连线转换为命名引脚。模型编辑限于内存副本，提交计算消耗远程资源。
 
-1. 校验模型路径、仿真参数、显式切除时刻及 `MEASUREMENTS` 重复项。获取模型后用 `resolve_component_key()` 解析显式故障目标，并核对线路或变压器索引。
-2. 调用 `create_sa_canvas()`。按名称查重并创建或复用 `SA_电磁暂态仿真`（emtps）、`SA_潮流计算`（power-flow）、`SA_参数方案`。更新暂态参数并清空 `output_channels`。
-3. 对 `toolbox.project` 执行故障前潮流（`write_back=True`、`stage="pre_fault"`）。确认 `Power flow case solved` 且无错误日志后写回内存。提取完整快照，执行静态检查并立即归档。执行状态为 `success` 且 `extract_power_flow_result()` 成功才继续，将执行摘要与简化表合并后赋给 `toolbox.pf_result`。
-4. 生成回退值，合并并校验故障参数。单次流程在此检查候选是否为空，批量 `random`/`all` 在构建场景时先校验候选。
-5. 克隆写回后的模型为 `post_pf_project`，先删除原始故障支路，再执行故障后潮流（`write_back=False`、`stage="post_fault"`）。用同次运行的完整故障前快照作 `baseline_snapshot`，完成检查后立即归档。
-6. 回到 `toolbox.project`，调用一次 `set_n_1_ground_fault(..., config_name=CONFIG_NAME)`，再登记量测。此时校验所选实例的量测输出键。
-7. 有有效量测登记时调用 `run_project(toolbox.project, ...)`，返回 `-1` 即失败。仿真返回后，从 `emt_runner` 提取登记曲线，按本次参数方案解析额定值并执行判据。
-8. 将实际暂态分析返回值列表传给 `save_emt_hdf5()` 和 `save_analysis_result()`。`trans_id` 取 `fault_result["transKey"]`。
+单次与批量示例均包含标准两绕组和三绕组变压器。下例仅执行故障前后潮流与静态检查。
 
-- 故障前后潮流分别使用 `pre_fault_pf_runner`、`post_fault_pf_runner`。`save_power_flow_hdf5()` 按阶段写入 `data/flow_result.h5`，无 runner 时传 `snapshot=None`。基准潮流执行与简化表提取成功后，静态结论为 `failed` 或 `needs_review` 仍可继续暂态。
-- 暂态故障通过两端串联的三相断路器切除，阶跃信号在 `cut_time` 从 1 跳到 0。接地故障结束时刻 `fe` 默认 99999 s，可由 `PSAT_FAULT_PERMANENT_END_TIME` 配置。线路中间故障按当前参数方案求值 `Length`，按比例拆分，两个线段的 `ModelType`、`Decoupled` 均置 0。潮流阶段直接删除支路，暂态阶段使用断路器。
-- `add_component_output_measures()` 按本次 `config_name` 登记启用实例。`analyze_bus_voltage()` 和 `analyze_synchronous_generator()` 接收登记表，按实例 key 和曲线名匹配。同用途共用从零开始、等间隔并覆盖仿真末端的时间轴，不同用途可独立采样。原始标量、向量曲线均写入 HDF5 的 `outputs`。
-- **无暂态量测。** 所有量测组为空时，在提交暂态前抛出 `RuntimeError`。已归档的潮流结果保留在 `data/flow_result.h5`，本次无暂态文件和 `analysis_result.json`。批量将该场景计为执行失败，并保留已归档阶段的静态状态。
+~~~text
+<解释器> "<Skill目录>/examples/single_n1_analysis.py" --cloudpss-model model/<owner>/<project> --trans-key "<实例key>" --static-only --save-path "<工作区绝对结果目录>"
+~~~
+
+1. 选择参数方案，核实或抽取本场景的退出目标。暂态任务在提交基准潮流前校验故障位置、类型、端子和切除时刻，确定仿真结束时间。计算方案分别使用 `SA_潮流计算` 和 `SA_电磁暂态仿真`。
+2. **故障前潮流。** 在原工况求解并写回内存，归档该阶段的执行状态、快照和静态检查。基准求解、写回或简化结果表提取失败时，报告已归档的阶段和中止原因。 [求解与写回条件](references/toolbox_api.md#run_power_flow)
+3. **故障后潮流。** 克隆写回后的基准模型，在副本中删除本场景目标。用同次运行的基准快照检查退出前后变化，单独归档故障后结果。纯静态任务到此返回。基准求解、写回和简化表提取成功后，静态判据越限、待复核或故障后潮流未确认收敛，均须如实报告，含暂态的任务仍可继续。
+4. **电磁暂态。** 回到保留完整设备的基准模型，调用一次 `set_n_1_ground_fault()`，按已确认的端子逐端切除。登记所选方案中已启用实例的量测。全部登记为空时，场景在提交暂态前失败，仍可交付已归档的潮流结果。若只有部分用途具备有效量测，执行相应判据并列出缺项。 [接线与故障位置](references/toolbox_api.md#set_n_1_ground_fault) · [量测登记](references/toolbox_api.md#add_component_output_measures)
+5. **暂态归档。** 依据实际运行的曲线和参数方案计算判据。HDF5 和 JSON 使用故障设置返回的目标、位置、类型、时刻和端子顺序，确保逐端分闸时刻与实际接线一一对应。 [归档字段](references/toolbox_api.md#save_emt_hdf5) · [判据与采样要求](references/result_analysis.md#暂态分析)
 
 ## 批量执行
 
 以相同分类 RID 创建只读工具箱（`delete_edges=False`），调用 `build_scenarios()`。
 
-- `random` 要求 `count ≥ 1`。指定 `seed` 时预采样元件，运行时每场景使用 `seed + i`。
-- `keys` 接收 `trans_keys`，支持 key、label 或含 `trans_key` 的逐项覆盖字典。
-- `all` 遍历 `get_transmission_keys()` 返回的线路和变压器。
+- `random` 要求 `count ≥ 1`。有放回抽样，同一设备可多次入选。有种子时预选设备，运行时每场景使用 `seed + i`。无种子时，各场景执行时才从所选方案的启用候选中抽取设备。
+- `keys` 模式的示例 CLI 用 `--trans-keys` 传逗号分隔的 key 或唯一 label。Python 接口还可接收含 `trans_key` 的逐项覆盖字典。构建计划时逐个验证，任一点名目标无效都会中止本次计划构建。
+- `all` 逐一遍历所选方案中已启用且 RID 已配置的线路和变压器，按“基准工况与在运支路”核对实际覆盖。
 
-故障字段依次使用逐项覆盖、`defaults`、模式缺省值。`keys`/`all` 缺省 `side=0`、`fault_start_time=3.0`、`cut_time=3.1`、`fault_type=7`。`random` 的剩余空项由场景函数补齐。示例 CLI 用 `--cut-time` 接收一至两个时刻，批量通过 `defaults` 传递。
+故障字段优先使用逐项覆盖，其次使用 `defaults`。`keys`/`all` 缺省 `side=0`、`fault_start_time=3.0`、`cut_time=3.1`、`fault_type=7`。要求逐元件随机生成故障时加 `--sample-faults`（Python 接口为 `sample_faults=True`），由工作流补齐空项。例如，`--mode all --sample-faults --fault-start-time 5` 对每个启用候选各运行一次，均从第 5 秒开始。`random` 模式自动补齐空项。混合端子数量的批次可用标量共同时刻，或按目标逐项覆盖。
 
-将 `run_scenario` 作为 `scenario_runner` 传给 `run_batch()`，用 `runner_kwargs` 传仿真参数。每场景使用原工况和独立工具箱，应用脚本避免手写场景循环或复用探查实例。
+含暂态的批次使用 `run_batch()`。每个场景重新获取模型，在首次提交计算前复核同一参数方案和实际目标。预选目标在执行时已删除、停运或状态无法判定时，记录该场景失败。自写场景函数时按批量 API 返回复核过的 key 和实际暂态判据。纯静态批次用 `build_scenarios()` 生成清单，逐项调用单次示例的 `run_scenario(..., static_only=True)`，从各场景的潮流归档汇总。 [批量执行与返回值](references/batch_api.md#run_batch)
 
-`backend` 可显式指定。省略时公网 `https://cloudpss.net/` 使用 `sequential`，其他 API 地址用 `ray`。Ray 依赖 `n_1analysis[batch]`，缺失或初始化失败时回退顺序执行，默认 `max_workers=6`。场景异常默认记录后继续。设置 `stop_on_error=True` 时，顺序后端在首个执行失败后保存部分汇总并抛错，Ray 后端待已提交任务返回后汇总并抛错。
+批次默认在场景执行失败后继续。需限制并发或在失败时终止批次时，按执行后端选择 `max_workers` 和 `stop_on_error`。 [后端与失败处理](references/batch_api.md#run_batch)
 
 ## 校验、运行与报告
 
-- 用 `compile()` 和 [脚本校验器](scripts/validate_n1_script.py) 检查生成脚本。自定义连接环境变量须用校验器参数声明，业务参数按案例接口传入。
-- 后台执行，启用 stdout/stderr 行缓冲或用 Python `-u`，将输出重定向到日志。启动后检查日志开头并持续跟踪。单次正常完成标记为 `=== N-1 分析流程完成 ===`，批量为 `=== N-1 批量分析流程完成 ===`。标记表示流程返回，判据结论以归档为准。
-- 单场景产物位于 `{save_path}/{project_key}/runs/{run_id}/`。批量场景 `run_id` 为 `{batch_id}__{scenario_id}`。批次文件 `batch_result.json`、`batch_summary.csv`、`scenarios.json` 位于 `{save_path}/{project_key}/batches/{batch_id}/`。
-- 报告电源类型、RID、量测覆盖和缺项原因。分别报告故障前、故障后静态结论和已执行的暂态判据，列出异常证据及产物路径。执行失败时指出阶段和错误。仅生成脚本时报告已配置范围。
-- 低电压逐事件报告与故障的关系及恢复时刻。首帧已低压时说明检查窗口开始时已低压，末帧未恢复时说明截至仿真结束仍低压。机组频率越限时报告各时段越限机组数和每台首次越限的时刻、频率与方向。功角使用“机间功角越限”“机间功角未越限”或“机间功角越限检查未评估”，越限时报告机组对总数、越限对数、分段计数、首次越限及最大角差的机组对和时刻。无故障或缺少故障时刻时按全时段报告。系统失步与故障归因须有独立证据。 [结果判据](references/result_analysis.md#暂态分析)
-- 批量区分执行失败、暂态判据失败和未评估，按实际执行的检查统计。 [批量汇总](references/batch_api.md#run_batch)
+- 用 `compile()` 和 [脚本校验器](scripts/validate_n1_script.py) 检查生成脚本。仅当用户明确要求只交付工况清单时使用 `--sampling-only`。自定义连接环境变量须用校验器参数声明，业务参数按案例接口传入。
+- 执行仿真时启用 stdout/stderr 行缓冲或用 Python `-u`，后台运行并记录日志。启动后检查日志开头并持续跟踪。单次正常完成标记为 `=== N-1 分析流程完成 ===`，批量为 `=== N-1 批量分析流程完成 ===`。标记表示流程返回，判据结论以归档为准。
+- 单场景产物位于 `{save_path}/{project_key}/runs/{run_id}/`。各阶段潮流数据和静态判据写入 `data/flow_result.h5`，纯静态报告直接读取该文件。完成暂态归档后，`data/emt_result.h5` 保存原始曲线和逐端切除时刻，`analysis_result.json` 汇总静态与暂态判据及产物索引。场景中途失败时以实际已归档的阶段为准。 [归档接口](references/toolbox_api.md#6-结果判据与文件)
+- `run_batch()` 生成的场景 `run_id` 为 `{batch_id}__{scenario_id}`，批次文件 `batch_result.json`、`batch_summary.csv`、`scenarios.json` 位于 `{save_path}/{project_key}/batches/{batch_id}/`。
+
+### 面向电网人员的答复
+
+- 用简洁、客观的电网工程语言直接回答。生成工况时简述指定值和抽样结果；分析完成后先给出结论及其适用的运行方式和设备范围。优先使用已核实的厂站、设备名称、电压等级和端侧。仅能确认“模型第二端”时沿用该称谓。模型版本、设备标识、RID 和结果路径按需放在文末供复核。
+- 用“指定、抽取、设定”描述工况，用“计算得到、降至、持续、越限”描述结果。分别给出故障施加时刻、各端设定的分闸时刻及相对故障开始的延时。判断保护动作性能须有保护模型和动作记录。
+- 静态结论分别说明设备退出前后的潮流和检查结果。暂态结论限定到观察时段、受监测设备和已评估判据，说明电源类型及量测缺项的影响。例如，仅有母线电压量测时可写“受监测母线均未触发本次持续低电压判据；同步机频率与机间功角未评估”。越限时给出对象、计算值、单位、阈值及相关时刻或持续时间。给出合规结论须注明适用规程及条款。仅生成脚本时说明已配置的范围。
+- 报告低电压事件的恢复时刻。首个检查样本已低压时，注明事件可能更早开始。末个样本仍低压时，注明截至最后采样仍未恢复。频率越限时给出机组数、各机组首次越限的时刻、频率和方向。机间功角越限时给出受监测机组对数、越限对数、首次越限和最大角差对应的机组对与时刻。已知接地故障施加时刻时补充事件的前后分布。仅切除支路时不作接地故障归因，低电压检查仍从配置的故障前窗口起算。系统失步与故障归因须有独立证据。 [结果判据](references/result_analysis.md#暂态分析)
+- 批量报告先给出计划、实际尝试和完成的场景数、未覆盖设备及越限场景，再列典型工况和证据。执行失败时指出阶段和原因。分别给出退出前后静态结论、暂态越限和未评估项。`overall_pass` 只汇总已评估的暂态判据。 [批量汇总](references/batch_api.md#run_batch)
